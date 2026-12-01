@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import hashlib
+import re
+import secrets
 from threading import RLock
 
 from .bot_api import BotApi, BotApiError
-from .store import DeliveryError, Store
+from .store import DeliveryError, Store, EVENT_TYPE
 from .formatting import format_parts, split_text, units, PART_UNITS
 
 class TelegramDelivery:
     def __init__(self, store: Store, api: BotApi | None = None):
         self.store = store
         self.api = api or BotApi()
-        # Serialize summary create/edit/pin within the single Hub process.
+        # Serialize outbound attempts, rebind and callback validation within the Hub.
         self._summary_lock = RLock()
 
     def register_bot(self, token: str, label: str) -> dict:
@@ -73,6 +75,76 @@ class TelegramDelivery:
             return self.store.finish(record["delivery_id"], status, ids,
                                      exc.code, exc.error_code, exc.description)
         return self.store.finish(record["delivery_id"], "accepted", ids)
+
+    def send_interactive(self, destination: str, text: str, event_type: str,
+                         context: str, choices: list[dict], sender_ids: list[str],
+                         idempotency_key: str, policy: str = "once",
+                         expires_in_seconds: int = 3600, parse_mode: str | None = None) -> dict:
+        """Send one interactive message; only a confirmed delivery activates its choices."""
+        if (not isinstance(event_type, str) or not EVENT_TYPE.fullmatch(event_type)
+                or event_type == "text"):
+            raise DeliveryError("Invalid interactive event type; text is reserved")
+        if not isinstance(context, str) or not 1 <= len(context) <= 1024:
+            raise DeliveryError("Interactive context must be 1-1024 characters")
+        if not isinstance(choices, list) or not 2 <= len(choices) <= 8:
+            raise DeliveryError("Provide 2-8 choices")
+        ids = set()
+        for choice in choices:
+            if (not isinstance(choice, dict) or set(choice) != {"id", "label"}
+                    or not isinstance(choice["id"], str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", choice["id"])
+                    or choice["id"] in ids or not isinstance(choice["label"], str)
+                    or not choice["label"].strip() or units(choice["label"]) > 64):
+                raise DeliveryError("Invalid or duplicate interactive choice")
+            ids.add(choice["id"])
+        if (not isinstance(sender_ids, list) or not 1 <= len(sender_ids) <= 20
+                or any(not isinstance(i, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", i)
+                       for i in sender_ids) or len(set(sender_ids)) != len(sender_ids)):
+            raise DeliveryError("Provide 1-20 distinct responder IDs")
+        if policy not in ("once", "per_sender"):
+            raise DeliveryError("Invalid response policy")
+        if type(expires_in_seconds) is not int or not 1 <= expires_in_seconds <= 604800:
+            raise DeliveryError("Interactive expiry must be 1-604800 seconds")
+        if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 180:
+            raise DeliveryError("Interactive idempotency key required")
+        parts = format_parts(text, parse_mode)
+        if len(parts) != 1:
+            raise DeliveryError("Interactive text must fit in one Telegram message")
+        config = {"event_type": event_type, "context": context, "choices": choices,
+                  "sender_ids": sorted(sender_ids), "policy": policy,
+                  "expires_in_seconds": expires_in_seconds}
+        private_choices = [{**choice, "token": secrets.token_urlsafe(16)} for choice in choices]
+        with self._summary_lock:
+            target, token = self.store.active_target(destination)
+            if target["chat_type"] not in ("private", "group", "supergroup"):
+                raise DeliveryError("Interactive destination must be a private chat or group")
+            record, first = self.store.begin(
+                destination, "interactive", {"text": text, "parse_mode": parse_mode, **config},
+                idempotency_key, target["binding_id"], {**config, "choices": private_choices})
+            if not first:
+                return record
+            request_id = record["delivery_id"]
+            keyboard = [[{"text": c["label"], "callback_data": f"i:{request_id}:{c['token']}"}]
+                        for c in private_choices]
+            try:
+                response = self.api.call(token, "sendMessage", {
+                    "chat_id": target["chat_id"], "text": parts[0],
+                    "reply_markup": {"inline_keyboard": keyboard},
+                    **({"parse_mode": parse_mode} if parse_mode else {})})
+                if (not isinstance(response, dict) or type(response.get("message_id")) is not int
+                        or response["message_id"] <= 0 or not isinstance(response.get("chat"), dict)
+                        or str(response["chat"].get("id")) != target["chat_id"]):
+                    raise BotApiError("telegram_invalid_response", uncertain=True)
+            except BotApiError as exc:
+                return self.store.finish(request_id, "unknown" if exc.uncertain else "failed",
+                                         [], exc.code, exc.error_code, exc.description)
+            return self.store.finish(request_id, "accepted", [str(response["message_id"])])
+
+    def record_callback_update(self, bot_id: str, update_id: int, callback: dict) -> str:
+        # A click can arrive before sendMessage's response is persisted. Wait
+        # for the in-process delivery attempt to settle, then validate in SQLite.
+        with self._summary_lock:
+            return self.store.record_callback_update(bot_id, update_id, callback)
 
     @staticmethod
     def _api_error(exc: BotApiError) -> dict:

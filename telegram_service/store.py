@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,8 @@ SLUG = re.compile(r"^[a-z][a-z0-9_-]{1,63}$")
 INBOX_CAPACITY = 1000
 INBOX_SCOPE_CAPACITY = 1000
 INBOX_BATCH_LIMIT = 10
+INTERACTIVE_CAPACITY = 1000
+EVENT_TYPE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _INBOX_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -181,7 +184,55 @@ class Store:
                 db.execute("""UPDATE deliveries SET binding_id=?,bot_id=?,chat_id=?,
                     idempotency_key=?,logical_idempotency_key=? WHERE id=?""",
                     (binding, bot_id, chat_id, scoped, row["idempotency_key"], row["id"]))
+        self._initialize_interactive()
         self.path.chmod(0o600)
+
+    def _initialize_interactive(self):
+        # Replace T1's table-level message uniqueness with a text-only index.
+        # Keep original columns and row order so existing pending reads survive.
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(inbox_events)")}
+            if "callback_id" not in columns:
+                db.execute("ALTER TABLE inbox_events RENAME TO inbox_events_t1")
+                db.execute("""CREATE TABLE inbox_events(
+                    id TEXT PRIMARY KEY, scope_id TEXT NOT NULL
+                        REFERENCES inbox_scopes(id) ON DELETE CASCADE,
+                    bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, sender_id TEXT NOT NULL,
+                    chat_type TEXT NOT NULL, update_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL, message_date INTEGER NOT NULL,
+                    event_type TEXT NOT NULL, text TEXT NOT NULL, received_at TEXT NOT NULL,
+                    callback_id TEXT, request_id TEXT, binding_id TEXT,
+                    context TEXT, choice_id TEXT
+                )""")
+                fields = ("rowid,id,scope_id,bot_id,chat_id,sender_id,chat_type,update_id,"
+                          "message_id,message_date,event_type,text,received_at")
+                db.execute(f"INSERT INTO inbox_events({fields}) SELECT {fields} FROM inbox_events_t1")
+                db.execute("DROP TABLE inbox_events_t1")
+            db.execute("CREATE INDEX IF NOT EXISTS inbox_scope_events ON inbox_events(scope_id)")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS inbox_text_message
+                ON inbox_events(bot_id,chat_id,message_id) WHERE event_type='text'""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS inbox_callback_identity
+                ON inbox_events(bot_id,callback_id) WHERE callback_id IS NOT NULL""")
+            db.execute("""CREATE TABLE IF NOT EXISTS interactive_requests(
+                id TEXT PRIMARY KEY REFERENCES deliveries(id),
+                event_type TEXT NOT NULL, context TEXT NOT NULL, choices TEXT NOT NULL,
+                responders TEXT NOT NULL, policy TEXT NOT NULL, expires_at INTEGER NOT NULL
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS interactive_responses(
+                request_id TEXT NOT NULL REFERENCES interactive_requests(id) ON DELETE CASCADE,
+                scope_id TEXT NOT NULL, bot_id TEXT NOT NULL, callback_id TEXT NOT NULL,
+                PRIMARY KEY(request_id,scope_id), UNIQUE(bot_id,callback_id)
+            )""")
+
+    @staticmethod
+    def _cleanup_interactive(db):
+        db.execute("DELETE FROM interactive_requests WHERE expires_at<=?", (int(time.time()),))
+
+    def cleanup_interactive(self):
+        with self.connect() as db:
+            self._cleanup_interactive(db)
+
 
     def add_bot(self, bot_id: str, username: str, label: str, token: str) -> dict:
         if not bot_id.isdigit() or not token or not label.strip():
@@ -362,7 +413,8 @@ class Store:
         return dest, self.bot_token(dest["bot_id"])
 
     def begin(self, destination: str, operation: str, payload: dict,
-              key: str | None, binding_id: str | None = None) -> tuple[dict, bool]:
+              key: str | None, binding_id: str | None = None,
+              interactive: dict | None = None) -> tuple[dict, bool]:
         if key is not None and (not isinstance(key, str) or not 1 <= len(key) <= 180):
             raise DeliveryError("Invalid idempotency key")
         fingerprint = payload_hash(operation, destination, payload)
@@ -400,6 +452,28 @@ class Store:
                 (delivery_id, destination, operation, scoped_key, fingerprint,
                  "in_progress", now(), now(), binding_id,
                  route["bot_id"], route["chat_id"], key))
+            if interactive is not None:
+                self._cleanup_interactive(db)
+                if db.execute("SELECT COUNT(*) FROM interactive_requests").fetchone()[0] >= INTERACTIVE_CAPACITY:
+                    raise DeliveryError("Interactive request capacity reached")
+                active = db.execute("""SELECT d.enabled,b.enabled AS bot_enabled FROM destinations d
+                    JOIN bots b ON b.id=d.bot_id WHERE d.binding_id=?""", (binding_id,)).fetchone()
+                if not active or not active["enabled"] or not active["bot_enabled"]:
+                    raise DeliveryError("Destination is unavailable")
+                responders = {}
+                for sender_id in interactive["sender_ids"]:
+                    scope = db.execute("""SELECT id FROM inbox_scopes
+                        WHERE bot_id=? AND chat_id=? AND sender_id=?""",
+                        (route["bot_id"], route["chat_id"], sender_id)).fetchone()
+                    if not scope:
+                        raise DeliveryError("Responder is not authorized for this destination")
+                    responders[sender_id] = scope["id"]
+                db.execute("""INSERT INTO interactive_requests
+                    (id,event_type,context,choices,responders,policy,expires_at)
+                    VALUES(?,?,?,?,?,?,?)""", (delivery_id, interactive["event_type"],
+                    interactive["context"], json.dumps(interactive["choices"]),
+                    json.dumps(responders), interactive["policy"],
+                    int(time.time()) + interactive["expires_in_seconds"]))
             row = db.execute("SELECT * FROM deliveries WHERE id=?", (delivery_id,)).fetchone()
             return self._delivery(row), True
 
@@ -466,16 +540,27 @@ class Store:
     def record_discovery_update(self, bot_id: str, update_id: int, chat: dict | None,
                                 inbound: dict | None = None) -> bool:
         """Commit inbox/discovery and offset together; False means backpressure."""
+        return self._record_update(bot_id, update_id, chat, inbound, None) != "full"
+
+    def record_callback_update(self, bot_id: str, update_id: int, callback: dict) -> str:
+        return self._record_update(bot_id, update_id, None, None, callback)
+
+    def _record_update(self, bot_id, update_id, chat, inbound, callback) -> str:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             cursor = db.execute(
                 "SELECT next_offset FROM discovery_offsets WHERE bot_id=?", (bot_id,)).fetchone()
             if cursor and update_id < cursor["next_offset"]:
-                return True
+                return "duplicate"
             stamp = now()
-            if inbound and not self._capture_inbox(db, bot_id, update_id, inbound, stamp):
+            outcome = "ignored"
+            if callback is not None:
+                outcome = self._capture_callback(db, bot_id, update_id, callback, stamp)
+                if outcome == "full":
+                    return outcome
+            elif inbound and not self._capture_inbox(db, bot_id, update_id, inbound, stamp):
                 # Commit the overflow marker without settling this update.
-                return False
+                return "full"
             if chat:
                 db.execute("""
                     INSERT INTO discovered_chats
@@ -492,7 +577,7 @@ class Store:
                 VALUES(?,?,?) ON CONFLICT(bot_id) DO UPDATE SET
                     next_offset=excluded.next_offset, last_update_at=excluded.last_update_at
                 """, (bot_id, update_id + 1, stamp))
-        return True
+        return outcome
 
     def grant_inbox(self, bot_id: str, chat_id: str, sender_id: str) -> dict:
         """Explicit physical identity grant, never published in the MCP catalog."""
@@ -559,13 +644,11 @@ class Store:
             (bot_id, event["chat_id"], event["sender_id"], event["message_date"])).fetchone()
         if not scope:
             return True
-        if db.execute("""SELECT 1 FROM inbox_events WHERE bot_id=? AND chat_id=? AND message_id=?""",
+        if db.execute("""SELECT 1 FROM inbox_events WHERE bot_id=? AND chat_id=? AND message_id=?
+                      AND event_type='text'""",
                       (bot_id, event["chat_id"], event["message_id"])).fetchone():
             return True
-        if db.execute("SELECT COUNT(*) FROM inbox_events").fetchone()[0] >= INBOX_CAPACITY:
-            db.execute("""INSERT INTO inbox_overflow(bot_id,first_at,last_at) VALUES(?,?,?)
-                ON CONFLICT(bot_id) DO UPDATE SET last_at=excluded.last_at""",
-                (bot_id, stamp, stamp))
+        if not Store._inbox_has_room(db, bot_id, stamp):
             return False
         db.execute("""INSERT INTO inbox_events
             (id,scope_id,bot_id,chat_id,sender_id,chat_type,update_id,message_id,
@@ -575,16 +658,88 @@ class Store:
              "text", event["text"], stamp))
         return True
 
-    def read_inbox(self, scope_id: str, limit: int = 5) -> dict:
+    @staticmethod
+    def _inbox_has_room(db, bot_id, stamp):
+        if db.execute("SELECT COUNT(*) FROM inbox_events").fetchone()[0] < INBOX_CAPACITY:
+            return True
+        db.execute("""INSERT INTO inbox_overflow(bot_id,first_at,last_at) VALUES(?,?,?)
+            ON CONFLICT(bot_id) DO UPDATE SET last_at=excluded.last_at""",
+            (bot_id, stamp, stamp))
+        return False
+
+    @staticmethod
+    def _capture_callback(db, bot_id, update_id, event, stamp):
+        # Callback data only selects an existing request and choice. Authority
+        # comes from the confirmed delivery, binding and current scope generation.
+        if not event.get("request_id"):
+            return "ignored"
+        request = db.execute("""SELECT r.*,l.binding_id,l.bot_id,l.chat_id,l.message_ids,
+                d.chat_type FROM interactive_requests r
+            JOIN deliveries l ON l.id=r.id
+            JOIN destinations d ON d.binding_id=l.binding_id AND d.bot_id=l.bot_id
+                AND d.chat_id=l.chat_id AND d.enabled=1
+            JOIN bots b ON b.id=l.bot_id AND b.enabled=1
+            WHERE r.id=? AND l.status='accepted' AND l.bot_id=? AND l.chat_id=?
+                AND r.expires_at>?""",
+            (event["request_id"], bot_id, event["chat_id"], int(time.time()))).fetchone()
+        if (not request or json.loads(request["message_ids"]) != [str(event["message_id"])]
+                or request["chat_type"] != event["chat_type"]):
+            return "ignored"
+        scope = db.execute("""SELECT id FROM inbox_scopes
+            WHERE bot_id=? AND chat_id=? AND sender_id=?""",
+            (bot_id, event["chat_id"], event["sender_id"])).fetchone()
+        if not scope or json.loads(request["responders"]).get(event["sender_id"]) != scope["id"]:
+            return "ignored"
+        choices = json.loads(request["choices"])
+        choice = next((c for c in choices if c["token"] == event["choice_token"]), None)
+        if choice is None:
+            return "ignored"
+        if db.execute("""SELECT 1 FROM interactive_responses
+            WHERE (bot_id=? AND callback_id=?)
+                OR (request_id=? AND (scope_id=? OR ?='once'))""",
+            (bot_id, event["callback_id"], request["id"], scope["id"], request["policy"])).fetchone():
+            return "duplicate"
+        if db.execute("SELECT 1 FROM inbox_events WHERE bot_id=? AND callback_id=?",
+                      (bot_id, event["callback_id"])).fetchone():
+            return "duplicate"
+        if not Store._inbox_has_room(db, bot_id, stamp):
+            return "full"
+        db.execute("""INSERT INTO interactive_responses(request_id,scope_id,bot_id,callback_id)
+            VALUES(?,?,?,?)""", (request["id"], scope["id"], bot_id, event["callback_id"]))
+        db.execute("""INSERT INTO inbox_events
+            (id,scope_id,bot_id,chat_id,sender_id,chat_type,update_id,message_id,
+             message_date,event_type,text,received_at,callback_id,request_id,binding_id,context,choice_id)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (uuid.uuid4().hex, scope["id"], bot_id, event["chat_id"], event["sender_id"],
+             event["chat_type"], update_id, event["message_id"], event["message_date"],
+             request["event_type"], "", stamp, event["callback_id"], request["id"],
+             request["binding_id"], request["context"], choice["id"]))
+        return "accepted"
+
+    def read_inbox(self, scope_id: str, limit: int = 5, event_type: str = "text",
+                   context: str | None = None) -> dict:
+        if not isinstance(event_type, str) or not EVENT_TYPE.fullmatch(event_type):
+            raise DeliveryError("Invalid inbox event type")
+        if context is not None and (not isinstance(context, str) or not 1 <= len(context) <= 1024):
+            raise DeliveryError("Invalid inbox context")
         if type(limit) is not int or not 1 <= limit <= INBOX_BATCH_LIMIT:
             raise DeliveryError("Inbox limit must be between 1 and 10")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             scope = self._active_inbox_scope(db, scope_id)
             rows = db.execute("""SELECT id,event_type,bot_id,chat_id,sender_id,chat_type,
-                update_id,message_id,message_date,text,received_at FROM inbox_events
-                WHERE scope_id=? ORDER BY rowid LIMIT ?""", (scope_id, limit + 1)).fetchall()
-            return {"bot_id": scope["bot_id"], "events": [dict(r) for r in rows[:limit]],
+                update_id,message_id,message_date,text,received_at,
+                callback_id,request_id,binding_id,context,choice_id FROM inbox_events
+                WHERE scope_id=? AND event_type=? AND (? IS NULL OR context=?)
+                ORDER BY rowid LIMIT ?""",
+                (scope_id, event_type, context, context, limit + 1)).fetchall()
+            events = []
+            for row in rows[:limit]:
+                event = {k: v for k, v in dict(row).items() if v is not None}
+                if event["event_type"] != "text":
+                    event.pop("text")
+                events.append(event)
+            return {"bot_id": scope["bot_id"], "events": events,
                     "more": len(rows) > limit}
 
     def ack_inbox(self, scope_id: str, event_ids: list[str]) -> dict:
