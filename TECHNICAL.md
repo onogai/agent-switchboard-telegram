@@ -46,9 +46,12 @@ compatibility shim using `TELEGRAM_DEFAULT_DESTINATION` and should not be
 mistaken for the removed legacy Gateway source. The modern production
 source is `telegramhub`; grants and stable names are stored in Gateway.
 
-The service polls Telegram getUpdates for discovery when no conflicting
-webhook exists. It records chat identity and presence, **not chat message
-bodies**. Management supports discovered-chat review, ignoring, approving,
+The single receiver polls Telegram getUpdates for discovery when no conflicting
+webhook exists. It records chat identity and presence, plus ordinary text only
+for explicitly granted bot/chat/sender identities. Inbox insertion and offset
+advancement share a SQLite transaction. See [Inbound inbox](docs/inbound-inbox.md)
+for the new independently grantable MCP read/ack tools, backpressure and private
+administration. Management supports discovered-chat review, ignoring, approving,
 destination impact reports, guarded rebind/delete and bot toggles.
 
 `telegram_send` accepts an optional idempotency key. Delivery outcomes can

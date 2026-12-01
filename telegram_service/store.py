@@ -12,6 +12,10 @@ from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
 SLUG = re.compile(r"^[a-z][a-z0-9_-]{1,63}$")
+INBOX_CAPACITY = 1000
+INBOX_SCOPE_CAPACITY = 1000
+INBOX_BATCH_LIMIT = 10
+_INBOX_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
 class DeliveryError(ValueError):
@@ -73,6 +77,26 @@ class Store:
                 CREATE TABLE IF NOT EXISTS discovery_offsets(
                     bot_id TEXT PRIMARY KEY REFERENCES bots(id),
                     next_offset INTEGER NOT NULL, last_update_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS inbox_scopes(
+                    id TEXT PRIMARY KEY, bot_id TEXT NOT NULL REFERENCES bots(id),
+                    chat_id TEXT NOT NULL, sender_id TEXT NOT NULL,
+                    granted_at INTEGER NOT NULL,
+                    UNIQUE(bot_id,chat_id,sender_id)
+                );
+                CREATE TABLE IF NOT EXISTS inbox_events(
+                    id TEXT PRIMARY KEY, scope_id TEXT NOT NULL
+                        REFERENCES inbox_scopes(id) ON DELETE CASCADE,
+                    bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, sender_id TEXT NOT NULL,
+                    chat_type TEXT NOT NULL, update_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL, message_date INTEGER NOT NULL,
+                    event_type TEXT NOT NULL, text TEXT NOT NULL, received_at TEXT NOT NULL,
+                    UNIQUE(bot_id,chat_id,message_id)
+                );
+                CREATE INDEX IF NOT EXISTS inbox_scope_events ON inbox_events(scope_id);
+                CREATE TABLE IF NOT EXISTS inbox_overflow(
+                    bot_id TEXT PRIMARY KEY REFERENCES bots(id),
+                    first_at TEXT NOT NULL, last_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS discovered_chats(
                     bot_id TEXT NOT NULL REFERENCES bots(id),
@@ -439,13 +463,19 @@ class Store:
                 return None
             return row["next_offset"]
 
-    def record_discovery_update(self, bot_id: str, update_id: int, chat: dict | None):
+    def record_discovery_update(self, bot_id: str, update_id: int, chat: dict | None,
+                                inbound: dict | None = None) -> bool:
+        """Commit inbox/discovery and offset together; False means backpressure."""
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             cursor = db.execute(
                 "SELECT next_offset FROM discovery_offsets WHERE bot_id=?", (bot_id,)).fetchone()
             if cursor and update_id < cursor["next_offset"]:
-                return
+                return True
             stamp = now()
+            if inbound and not self._capture_inbox(db, bot_id, update_id, inbound, stamp):
+                # Commit the overflow marker without settling this update.
+                return False
             if chat:
                 db.execute("""
                     INSERT INTO discovered_chats
@@ -462,6 +492,116 @@ class Store:
                 VALUES(?,?,?) ON CONFLICT(bot_id) DO UPDATE SET
                     next_offset=excluded.next_offset, last_update_at=excluded.last_update_at
                 """, (bot_id, update_id + 1, stamp))
+        return True
+
+    def grant_inbox(self, bot_id: str, chat_id: str, sender_id: str) -> dict:
+        """Explicit physical identity grant, never published in the MCP catalog."""
+        if (not isinstance(bot_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", bot_id)
+                or not isinstance(chat_id, str) or not re.fullmatch(r"-?[1-9][0-9]{0,19}", chat_id)
+                or not isinstance(sender_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", sender_id)):
+            raise DeliveryError("Concrete numeric bot, chat and sender IDs required")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            bot = db.execute("SELECT enabled FROM bots WHERE id=?", (bot_id,)).fetchone()
+            if not bot or not bot["enabled"]:
+                raise DeliveryError("Bot is unavailable")
+            existing = db.execute("""SELECT * FROM inbox_scopes
+                WHERE bot_id=? AND chat_id=? AND sender_id=?""",
+                (bot_id, chat_id, sender_id)).fetchone()
+            if existing:
+                return dict(existing)
+            if db.execute("SELECT COUNT(*) FROM inbox_scopes").fetchone()[0] >= INBOX_SCOPE_CAPACITY:
+                raise DeliveryError("Inbound authorization capacity reached")
+            scope = {"id": uuid.uuid4().hex, "bot_id": bot_id, "chat_id": chat_id,
+                     "sender_id": sender_id, "granted_at": int(datetime.now(timezone.utc).timestamp())}
+            db.execute("""INSERT INTO inbox_scopes(id,bot_id,chat_id,sender_id,granted_at)
+                VALUES(:id,:bot_id,:chat_id,:sender_id,:granted_at)""", scope)
+            return scope
+
+    def inbox_admin(self) -> dict:
+        with self.connect() as db:
+            return {"scopes": [dict(r) for r in db.execute("""
+                    SELECT s.*, b.enabled AS bot_enabled,
+                        (SELECT COUNT(*) FROM inbox_events e WHERE e.scope_id=s.id) AS pending
+                    FROM inbox_scopes s JOIN bots b ON b.id=s.bot_id ORDER BY s.granted_at,s.id
+                """)],
+                "overflow": [dict(r) for r in db.execute("SELECT * FROM inbox_overflow")],
+                "capacity": INBOX_CAPACITY}
+
+    def revoke_inbox(self, scope_id: str) -> dict:
+        self._validate_inbox_id(scope_id)
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            pending = db.execute("SELECT COUNT(*) FROM inbox_events WHERE scope_id=?",
+                                 (scope_id,)).fetchone()[0]
+            result = db.execute("DELETE FROM inbox_scopes WHERE id=?", (scope_id,))
+            return {"revoked": bool(result.rowcount), "discarded_pending": pending}
+
+    @staticmethod
+    def _validate_inbox_id(scope_id):
+        if not isinstance(scope_id, str) or not _INBOX_ID.fullmatch(scope_id):
+            raise DeliveryError("Inbox scope unavailable")
+
+    @classmethod
+    def _active_inbox_scope(cls, db, scope_id):
+        cls._validate_inbox_id(scope_id)
+        scope = db.execute("""SELECT s.* FROM inbox_scopes s JOIN bots b ON b.id=s.bot_id
+            WHERE s.id=? AND b.enabled=1""", (scope_id,)).fetchone()
+        if not scope:
+            raise DeliveryError("Inbox scope unavailable")
+        return scope
+
+    @staticmethod
+    def _capture_inbox(db, bot_id, update_id, event, stamp) -> bool:
+        scope = db.execute("""SELECT s.id FROM inbox_scopes s JOIN bots b ON b.id=s.bot_id
+            WHERE s.bot_id=? AND s.chat_id=? AND s.sender_id=? AND b.enabled=1
+            AND s.granted_at<=?""",
+            (bot_id, event["chat_id"], event["sender_id"], event["message_date"])).fetchone()
+        if not scope:
+            return True
+        if db.execute("""SELECT 1 FROM inbox_events WHERE bot_id=? AND chat_id=? AND message_id=?""",
+                      (bot_id, event["chat_id"], event["message_id"])).fetchone():
+            return True
+        if db.execute("SELECT COUNT(*) FROM inbox_events").fetchone()[0] >= INBOX_CAPACITY:
+            db.execute("""INSERT INTO inbox_overflow(bot_id,first_at,last_at) VALUES(?,?,?)
+                ON CONFLICT(bot_id) DO UPDATE SET last_at=excluded.last_at""",
+                (bot_id, stamp, stamp))
+            return False
+        db.execute("""INSERT INTO inbox_events
+            (id,scope_id,bot_id,chat_id,sender_id,chat_type,update_id,message_id,
+             message_date,event_type,text,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (uuid.uuid4().hex, scope["id"], bot_id, event["chat_id"], event["sender_id"],
+             event["chat_type"], update_id, event["message_id"], event["message_date"],
+             "text", event["text"], stamp))
+        return True
+
+    def read_inbox(self, scope_id: str, limit: int = 5) -> dict:
+        if type(limit) is not int or not 1 <= limit <= INBOX_BATCH_LIMIT:
+            raise DeliveryError("Inbox limit must be between 1 and 10")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            scope = self._active_inbox_scope(db, scope_id)
+            rows = db.execute("""SELECT id,event_type,bot_id,chat_id,sender_id,chat_type,
+                update_id,message_id,message_date,text,received_at FROM inbox_events
+                WHERE scope_id=? ORDER BY rowid LIMIT ?""", (scope_id, limit + 1)).fetchall()
+            return {"bot_id": scope["bot_id"], "events": [dict(r) for r in rows[:limit]],
+                    "more": len(rows) > limit}
+
+    def ack_inbox(self, scope_id: str, event_ids: list[str]) -> dict:
+        if (not isinstance(event_ids, list) or not 1 <= len(event_ids) <= INBOX_BATCH_LIMIT
+                or any(not isinstance(i, str) or not _INBOX_ID.fullmatch(i) for i in event_ids)
+                or len(set(event_ids)) != len(event_ids)):
+            raise DeliveryError("Provide 1-10 distinct inbox event IDs")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._active_inbox_scope(db, scope_id)
+            settled = []
+            not_pending = []
+            for event_id in event_ids:
+                result = db.execute("DELETE FROM inbox_events WHERE scope_id=? AND id=?",
+                                    (scope_id, event_id))
+                (settled if result.rowcount else not_pending).append(event_id)
+            return {"settled": settled, "not_pending": not_pending}
 
     def discovered_chats(self) -> list[dict]:
         with self.connect() as db:

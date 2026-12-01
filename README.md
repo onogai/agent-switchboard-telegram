@@ -16,6 +16,11 @@ No Gateway or Queue Python package is required.
 MCP tools: `list_destinations`, `telegram_send`,
 `telegram_upsert_summary`, and optional compatibility alias
 `send_telegram` (requires explicit `TELEGRAM_DEFAULT_DESTINATION`).
+Optional inbound text: `telegram_inbox_read` and `telegram_inbox_ack`.
+Inbound capture is disabled until explicit private authorization. See
+[Inbound inbox operations](docs/inbound-inbox.md) for configuration, grants,
+consumer semantics and isolated acceptance.
+
 Modern Gateway uses the `telegramhub` Registry source; its public names,
 OAuth, approvals and grants remain Core responsibilities.
 
