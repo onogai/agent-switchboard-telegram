@@ -225,5 +225,19 @@ class TelegramServiceTests(unittest.TestCase):
         self.assertIn("telegram_error_code", columns)
 
 
+
+    def test_bot_api_long_poll_http_timeout_only_for_get_updates(self):
+        import io
+        import json
+        from telegram_service.bot_api import BotApi
+        from unittest.mock import patch
+        methods = ("getUpdates", "getWebhookInfo", "sendMessage", "answerCallbackQuery",
+                   "editMessageText", "editMessageReplyMarkup")
+        for method in methods:
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(
+                    json.dumps({"ok": True, "result": []}).encode())) as opened:
+                BotApi().call("fake-token", method, {"timeout": 30} if method == "getUpdates" else {})
+                self.assertEqual(45 if method == "getUpdates" else 15, opened.call_args.kwargs["timeout"])
+
 if __name__ == "__main__":
     unittest.main()

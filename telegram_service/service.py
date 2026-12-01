@@ -6,12 +6,14 @@ import logging
 import re
 import secrets
 from threading import RLock
+from time import perf_counter
 
 from .bot_api import BotApi, BotApiError
 from .store import DeliveryError, Store, EVENT_TYPE
 from .formatting import format_parts, split_text, units, PART_UNITS
 
 logger = logging.getLogger(__name__)
+timing_log = logging.getLogger("uvicorn.error.telegram.receiver")
 
 class TelegramDelivery:
     def __init__(self, store: Store, api: BotApi | None = None):
@@ -163,8 +165,14 @@ class TelegramDelivery:
     def record_callback_update(self, bot_id: str, update_id: int, callback: dict) -> tuple[str, dict | None]:
         # A click can arrive before sendMessage's response is persisted. Wait
         # for the in-process delivery attempt to settle, then validate in SQLite.
+        started = perf_counter()
         with self._summary_lock:
-            return self.store.record_callback_update(bot_id, update_id, callback)
+            acquired = perf_counter()
+            try:
+                return self.store.record_callback_update(bot_id, update_id, callback)
+            finally:
+                timing_log.info("Telegram callback persistence lock_wait_ms=%.1f durable_ms=%.1f",
+                                (acquired - started) * 1000, (perf_counter() - acquired) * 1000)
 
     def complete_interactive_message(self, token: str, receipt: dict, message: dict) -> None:
         """Best-effort UX only, called after commit and Telegram callback ACK.

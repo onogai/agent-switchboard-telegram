@@ -83,13 +83,11 @@ def discovery_receiver() -> ChatDiscovery:
 async def poll_discovery_loop():
     while True:
         try:
-            if not _discovery_gate_open():
-                await asyncio.sleep(5)
-                continue
-            await asyncio.to_thread(discovery_receiver().poll_once)
+            if await asyncio.to_thread(discovery_receiver().poll_once, _discovery_gate_open):
+                continue  # getUpdates already waits when there is no work.
         except Exception:
             pass  # Polling is best effort; outbound delivery is independent.
-        await asyncio.sleep(5)
+        await asyncio.sleep(5)  # Only idle/disabled, conflicts, full inbox or errors.
 
 
 async def list_destinations() -> dict:

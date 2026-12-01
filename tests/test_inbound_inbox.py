@@ -31,11 +31,15 @@ class FakeAPI:
         self.offsets = []
         self.webhook = ""
         self.failure = None
+        self.webhook_checks = 0
+        self.poll_timeouts = []
 
     def call(self, token, method, payload=None):
         if method == "getWebhookInfo":
+            self.webhook_checks += 1
             return {"url": self.webhook}
         if method == "getUpdates":
+            self.poll_timeouts.append(payload["timeout"])
             self.offsets.append(payload.get("offset"))
             if self.failure:
                 raise self.failure
@@ -383,3 +387,82 @@ class InboxTests(unittest.TestCase):
         with self.store.connect() as db:
             db.execute("DROP TRIGGER fail_ack")
         self.assertEqual(ids, self.store.ack_inbox(event_ids=ids)["settled"])
+
+    def test_long_poll_startup_conflict_recovery_and_resume(self):
+        scope = self.grant()
+        self.assertTrue(self.receiver.poll_once())  # empty is healthy
+        self.poll(update(1))
+        self.assertEqual(1, self.api.webhook_checks)
+        self.assertEqual([30, 30], self.api.poll_timeouts)
+        self.assertEqual(2, self.store.discovery_offset("101"))
+
+        self.api.failure = BotApiError("telegram_http_500")
+        self.assertFalse(self.receiver.poll_once())
+        self.assertEqual(1, self.api.webhook_checks)
+        self.api.failure = BotApiError("telegram_http_409")
+        self.assertFalse(self.receiver.poll_once())
+        self.assertEqual("receiver_conflict", self.receiver.states["101"]["state"])
+        self.assertEqual(1, self.api.webhook_checks)
+
+        self.api.webhook = "https://example.invalid"
+        self.assertFalse(self.receiver.poll_once())
+        self.assertEqual("webhook_conflict", self.receiver.states["101"]["state"])
+        self.assertEqual(2, self.api.webhook_checks)
+        self.assertEqual(4, len(self.api.poll_timeouts))
+        self.api.failure = None
+        self.api.webhook = ""
+        self.api.updates = [update(1), update(2)]
+        self.assertTrue(self.receiver.poll_once())
+        self.assertEqual(3, self.api.webhook_checks)
+        self.assertEqual([1, 2], [e["update_id"] for e in self.events(scope)])
+
+        self.store.set_bot("101", False)
+        self.assertFalse(self.receiver.poll_once())
+        self.store.set_bot("101", True)
+        self.api.updates = []
+        self.assertTrue(self.receiver.poll_once())
+        self.assertEqual(4, self.api.webhook_checks)
+        self.assertFalse(self.receiver.poll_once(lambda: False))
+        self.assertEqual(6, len(self.api.poll_timeouts))
+        self.assertTrue(self.receiver.poll_once(lambda: True))
+        self.assertEqual(5, self.api.webhook_checks)
+
+    def test_gate_checked_between_sequential_bots(self):
+        self.store.add_bot("202", "second_bot", "Second", "fake-token-2")
+        checks = iter([True, True, False])
+        self.assertFalse(self.receiver.poll_once(lambda: next(checks)))
+        self.assertEqual(1, len(self.api.poll_timeouts))
+        self.assertEqual(1, self.api.webhook_checks)
+        self.assertTrue(self.receiver.poll_once(lambda: True))
+        self.assertEqual(3, len(self.api.poll_timeouts))
+        self.assertEqual(3, self.api.webhook_checks)
+
+    def test_full_inbox_requests_backoff_and_keeps_offset(self):
+        scope = self.grant()
+        self.api.updates = [update(1), update(2)]
+        with patch("telegram_service.store.INBOX_CAPACITY", 1):
+            self.assertFalse(self.receiver.poll_once())
+            self.assertEqual("inbox_full", self.receiver.states["101"]["state"])
+            self.assertEqual(2, self.store.discovery_offset("101"))
+            self.store.ack_inbox(scope, [self.events(scope)[0]["id"]])
+            self.assertTrue(self.receiver.poll_once())
+            self.assertEqual([2], [e["update_id"] for e in self.events(scope)])
+        self.assertEqual(1, self.api.webhook_checks)
+
+    def test_poll_loop_sleeps_only_after_unsuccessful_rounds(self):
+        from unittest.mock import AsyncMock, Mock
+        receiver = Mock()
+        # Two successes (including empty batches), three retry paths, then cancellation.
+        worker = AsyncMock(side_effect=[True, True, False, RuntimeError("private"), False,
+                                        asyncio.CancelledError()])
+        sleep = AsyncMock()
+        async def exercise():
+            with patch.object(app, "discovery_receiver", return_value=receiver), patch.object(
+                    app.asyncio, "to_thread", worker), patch.object(app.asyncio, "sleep", sleep):
+                with self.assertRaises(asyncio.CancelledError):
+                    await app.poll_discovery_loop()
+        asyncio.run(exercise())
+        self.assertEqual(6, worker.await_count)
+        self.assertEqual([((5,), {})] * 3, sleep.await_args_list)
+        for call in worker.await_args_list:
+            self.assertEqual((receiver.poll_once, app._discovery_gate_open), call.args)

@@ -1,11 +1,17 @@
 """Single Telegram update receiver for discovery and explicitly authorized text."""
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timezone
+from time import perf_counter
+from typing import Callable
 
 from .bot_api import BotApiError
 from .service import TelegramDelivery
+
+# Inherit the existing Uvicorn INFO handler in the deployed container.
+timing_log = logging.getLogger("uvicorn.error.telegram.receiver")
 
 _TYPES = {"private", "group", "supergroup", "channel"}
 _MEMBER = {"member", "administrator", "creator"}
@@ -124,19 +130,22 @@ class ChatDiscovery:
     def __init__(self, service: TelegramDelivery):
         self.service = service
         self.states: dict[str, dict] = {}
+        self._webhook_checked: set[str] = set()
 
     def poll_bot(self, bot: dict) -> int:
         bot_id = bot["id"]
         try:
             token = self.service.store.bot_token(bot_id)
-            info = self.service.api.call(token, "getWebhookInfo")
-            if not isinstance(info, dict):
-                raise BotApiError("telegram_invalid_webhook_info")
-            if info.get("url"):
-                self.states[bot_id] = {"state": "webhook_conflict",
-                                       "detail": "Telegram webhook already configured"}
-                return 0
-            payload = {"timeout": 5, "limit": 100,
+            if bot_id not in self._webhook_checked:
+                info = self.service.api.call(token, "getWebhookInfo")
+                if not isinstance(info, dict):
+                    raise BotApiError("telegram_invalid_webhook_info")
+                if info.get("url"):
+                    self.states[bot_id] = {"state": "webhook_conflict",
+                                           "detail": "Telegram webhook already configured"}
+                    return 0
+                self._webhook_checked.add(bot_id)
+            payload = {"timeout": 30, "limit": 100,
                        "allowed_updates": ["my_chat_member", "message", "channel_post", "callback_query"]}
             offset = self.service.store.discovery_offset(bot_id)
             if offset is not None:
@@ -151,23 +160,10 @@ class ChatDiscovery:
             for update in sorted(updates, key=lambda u: u["update_id"]):
                 callback = parse_callback_update(update)
                 if callback is not None:
-                    outcome, receipt = self.service.record_callback_update(bot_id, update["update_id"], callback)
+                    outcome = self._process_callback(token, bot_id, update, callback)
                     if outcome == "full":
                         self.states[bot_id] = {"state": "inbox_full", "detail": "inbox_capacity"}
                         return count
-                    # Telegram's spinner ACK is best effort and happens only
-                    # after durable settlement. It never acknowledges inbox work.
-                    try:
-                        self.service.api.call(token, "answerCallbackQuery", {
-                            "callback_query_id": callback["callback_id"],
-                            "text": ("Response recorded" if outcome == "accepted"
-                                     else "Response unavailable or already recorded"),
-                        })
-                    except BotApiError:
-                        pass
-                    if receipt is not None:
-                        self.service.complete_interactive_message(
-                            token, receipt, update["callback_query"]["message"])
                     continue
                 event = parse_chat_update(update, bot_id, bot["username"])
                 if not self.service.store.record_discovery_update(
@@ -179,6 +175,10 @@ class ChatDiscovery:
                                    "checked_at": datetime.now(timezone.utc).isoformat()}
             return count
         except BotApiError as exc:
+            # getUpdates rejects a conflicting webhook or another receiver.
+            # Recheck on the next bounded retry, not on the healthy path.
+            if exc.code == "telegram_http_409":
+                self._webhook_checked.discard(bot_id)
             self.states[bot_id] = {"state": "receiver_conflict" if exc.code == "telegram_http_409" else "error",
                                    "detail": exc.code}
             return 0
@@ -186,9 +186,58 @@ class ChatDiscovery:
             self.states[bot_id] = {"state": "error", "detail": "receiver_unavailable"}
             return 0
 
-    def poll_once(self) -> int:
-        # Disable is suspension: leave Telegram's retained backlog unsettled
-        # until polling resumes. The store separately enforces current grants.
+    def _process_callback(self, token: str, bot_id: str, update: dict, callback: dict) -> str:
+        started = perf_counter()
+        outcome, ack_status = "error", "skipped"
+        ack_ms = edit_ms = 0.0
+        edit_attempted = False
+        try:
+            outcome, receipt = self.service.record_callback_update(bot_id, update["update_id"], callback)
+            if outcome == "full":
+                return outcome
+            # The spinner ACK and edit remain strictly after durable settlement.
+            ack_started = perf_counter()
+            try:
+                self.service.api.call(token, "answerCallbackQuery", {
+                    "callback_query_id": callback["callback_id"],
+                    "text": ("Response recorded" if outcome == "accepted"
+                             else "Response unavailable or already recorded"),
+                })
+                ack_status = "ok"
+            except BotApiError:
+                ack_status = "failed"
+            finally:
+                ack_ms = (perf_counter() - ack_started) * 1000
+            if receipt is not None:
+                edit_started = perf_counter()
+                edit_attempted = True
+                try:
+                    self.service.complete_interactive_message(
+                        token, receipt, update["callback_query"]["message"])
+                finally:
+                    edit_ms = (perf_counter() - edit_started) * 1000
+            return outcome
+        finally:
+            timing_log.info(
+                "Telegram callback outcome=%s total_ms=%.1f ack=%s ack_ms=%.1f edit_attempted=%s edit_ms=%.1f",
+                outcome, (perf_counter() - started) * 1000, ack_status, ack_ms, edit_attempted, edit_ms)
+
+    def poll_once(self, gate_open: Callable[[], bool] | None = None) -> bool:
+        """Run the existing sequential polling round; True allows immediate repoll."""
+        if gate_open is not None and not gate_open():
+            self._webhook_checked.clear()
+            return False
         self.service.store.cleanup_interactive()
-        return sum(self.poll_bot(bot) for bot in self.service.store.list_bots()
-                   if bot["enabled"])
+        bots = [bot for bot in self.service.store.list_bots() if bot["enabled"]]
+        self._webhook_checked.intersection_update(bot["id"] for bot in bots)
+        # No enabled bots or any unsuccessful poll requires bounded backoff.
+        healthy = bool(bots)
+        for bot in bots:
+            # A gate may close while an earlier bot is long polling.
+            if gate_open is not None and not gate_open():
+                self._webhook_checked.clear()
+                return False
+            self.poll_bot(bot)
+            if self.states[bot["id"]]["state"] != "polling":
+                healthy = False
+        return healthy

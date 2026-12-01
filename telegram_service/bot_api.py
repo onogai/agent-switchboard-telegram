@@ -37,7 +37,7 @@ class BotApi:
             url, data=json.dumps(payload or {}).encode("utf-8"),
             headers={"Content-Type": "application/json"}, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=15) as response:
+            with urllib.request.urlopen(request, timeout=45 if method == "getUpdates" else 15) as response:
                 value = json.load(response)
         except urllib.error.HTTPError as exc:
             # Telegram HTTP errors include a JSON {"error_code", "description"}.

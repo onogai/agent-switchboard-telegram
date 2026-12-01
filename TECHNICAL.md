@@ -48,7 +48,31 @@ mistaken for the removed legacy Gateway source. The modern production
 source is `telegramhub`; grants and stable names are stored in Gateway.
 
 The single receiver polls Telegram getUpdates for discovery when no conflicting
-webhook exists. It records chat identity and presence, plus ordinary text only
+webhook exists. Long polling requests wait up to 30 seconds server-side
+(45-second HTTP socket timeout); all other Bot API calls keep their 15-second
+HTTP timeout. The next sequential polling round starts immediately after a
+successful round, including empty batches. A fixed five-second backoff is
+applied after an unsuccessful round (error, receiver/webhook conflict, full
+inbox), a closed gate or no enabled bots. getWebhookInfo is checked on first
+poll per bot, again after HTTP 409, and after an observed disable/re-enable
+or gate close/reopen. Conflicting webhooks are never removed automatically.
+An in-flight poll may finish after the gate closes; the gate is checked
+before each subsequent bot poll. Multiple bots are still polled sequentially:
+an idle bot can delay the next bot by the long poll duration; a failing bot
+can cause round-level backoff. No concurrency or lock architecture changes.
+
+Callback timing is logged at INFO via the existing Uvicorn error logger
+hierarchy (uvicorn.error.telegram.receiver). Durations are monotonic
+milliseconds: lock_wait_ms, durable_ms (transaction including commit),
+total_ms (callback processing after receipt, including ACK and editing),
+ack_ms and edit_ms (including any keyboard-only fallback). Logs include only
+fixed outcome/attempt indicators and durations, not tokens, IDs, message
+content, context or remote error descriptions. These are server-side timings;
+Telegram does not provide a click timestamp. The spinner ACK and edits
+remain strictly after durable acceptance; no retry or business semantics
+change.
+
+The receiver records chat identity and presence, plus ordinary text only
 for inbound-enabled private destinations, bound to the current bot/chat/user
 and destination binding. Core grants authorize agent access; scope IDs remain
 internal authorization generations. Inbox insertion and offset
