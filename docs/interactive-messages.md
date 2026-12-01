@@ -80,12 +80,14 @@ generation, expiry and response policy. Inline-mode, inaccessible, malformed,
 unknown or otherwise invalid callbacks cannot generate a decision.
 
 Use telegram_inbox_read(destination, limit=5, event_type="approval",
-context="proposal:42") to read that partition. The context filter is optional
-and exact. An unfiltered legacy call still returns only text. Distinct event
-types such as shopping.feedback and approval permit independent deterministic
-readers within a destination. This is partitioning, not an additional ACL;
-Core tool permission allows access to any inbound-enabled destination.
-more counts matching pending events only.
+context="proposal:42") to read that partition. Destination, event type and
+context are independent optional exact filters combined with AND. Omitting
+event_type now returns all event types; use event_type="text" for text only.
+Omitting destination searches all active inbound destinations. Distinct event
+types such as shopping.feedback and approval permit deterministic partitions
+across destinations. This is partitioning, not an additional ACL; Core tool
+permission allows access to any inbound-enabled destination. more counts
+matching pending events only. Every event includes its destination slug.
 
 Callback events carry the existing id, bot_id, chat_id, sender_id, chat_type,
 update_id, message_id, message_date, event_type and received_at, plus:
@@ -101,8 +103,9 @@ There is no text field on callback events. Context and choice IDs are data,
 not trusted authorization to execute a downstream action. Downstream readers
 must verify the referenced immutable proposal or other business state.
 
-The same destination-bound telegram_inbox_ack settles explicit successfully processed
-event IDs, regardless of type. Reads never acknowledge. There is no new
+telegram_inbox_ack settles explicit successfully processed event IDs,
+regardless of type, across active inbound destinations when destination is
+omitted. A specified destination restricts settlement to its current generation. Reads never acknowledge. There is no new
 subscriber model, lease, automatic task creation or workflow logic.
 
 ## Durability, lifecycle and cleanup

@@ -116,7 +116,7 @@ class InteractiveTests(unittest.TestCase):
         self.poll(text, self.callback(2), self.callback(3, message_id=2, choice=1))
         self.assertTrue(self.api.assert_callbacks_enabled)
         self.assertEqual("Response recorded", self.api.answers[-1]["text"])
-        self.assertEqual(["free text"], [e["text"] for e in self.store.read_inbox(self.scope)["events"]])
+        self.assertEqual(["free text"], [e["text"] for e in self.store.read_inbox(self.scope, event_type="text")["events"]])
         approval = self.read()[0]
         self.assertEqual(("approval", "proposal:42", "yes", "q2", result["delivery_id"], 1),
                          tuple(approval[k] for k in ("event_type", "context", "choice_id",
@@ -282,7 +282,7 @@ class InteractiveTests(unittest.TestCase):
         self.store.record_discovery_update("101", 1, None, {
             "chat_id": "123", "chat_type": "private", "sender_id": "123",
             "message_id": 1, "message_date": int(time.time()), "text": "original"})
-        old = self.store.read_inbox(self.scope)["events"]
+        old = self.store.read_inbox(self.scope, event_type="text")["events"]
         # Reconstruct the exact T1 table, retaining its original data.
         with self.store.connect() as db:
             db.execute("ALTER TABLE inbox_events RENAME TO inbox_events_t2")
@@ -299,14 +299,14 @@ class InteractiveTests(unittest.TestCase):
         self.store = Store(self.path, self.key)
         self.service = TelegramDelivery(self.store, self.api)
         self.receiver = ChatDiscovery(self.service)
-        self.assertEqual(old, self.store.read_inbox(self.scope)["events"])
+        self.assertEqual(old, self.store.read_inbox(self.scope, event_type="text")["events"])
         self.assertEqual(2, self.store.discovery_offset("101"))
         self.send(policy="per_sender")
         self.poll(self.callback(2), self.callback(3, sender=124))
-        self.assertEqual(old, self.store.read_inbox(self.scope)["events"])
+        self.assertEqual(old, self.store.read_inbox(self.scope, event_type="text")["events"])
         self.assertEqual(1, len(self.read()))
         self.assertEqual(0, len(self.read(self.other)))
-        self.assertEqual(old, Store(self.path, self.key).read_inbox(self.scope)["events"])
+        self.assertEqual(old, Store(self.path, self.key).read_inbox(self.scope, event_type="text")["events"])
 
     def test_mcp_filter_and_send_contract(self):
         with patch.object(app, "_service", self.service), patch.object(app, "_discovery", self.receiver):
@@ -316,11 +316,11 @@ class InteractiveTests(unittest.TestCase):
             self.assertEqual("accepted", result["status"])
             self.assertNotIn("bot_id", result)
             self.poll(self.callback(1))
-            self.assertEqual([], asyncio.run(app.telegram_inbox_read(self.scope))["events"])
+            self.assertEqual([], asyncio.run(app.telegram_inbox_read(self.scope, event_type="text"))["events"])
             result = asyncio.run(app.telegram_inbox_read(self.scope, event_type="approval"))
             self.assertEqual("y", result["events"][0]["choice_id"])
             self.assertEqual([result["events"][0]["id"]],
-                             asyncio.run(app.telegram_inbox_ack(self.scope, [result["events"][0]["id"]]))["settled"])
+                             asyncio.run(app.telegram_inbox_ack([result["events"][0]["id"]], destination=self.scope))["settled"])
 
     def test_t2_grant_and_callback_migration(self):
         # Reconstruct pre-T3 grant schema; existing T2 request retains its
@@ -480,3 +480,81 @@ class InteractiveTests(unittest.TestCase):
         self.assertTrue(payload["text"].startswith("Literal <b> & text\n\nResponse: No\n"))
         self.assertEqual([], payload["entities"])
         self.assertNotIn("parse_mode", payload)
+
+    def test_optional_filters_global_order_and_more(self):
+        self.store.add_bot("202", "second_bot", "Second", "fake-token-2")
+        third = self.store.add_destination("third", "202", "125", "Third", "private")
+        self.store.set_inbound("third", third["binding_id"], True)
+        self.send("approval-first")
+        self.send("feedback-other", destination=self.other, event_type="shopping.feedback")
+        self.send("approval-other", destination=self.other, context="proposal:other")
+        self.store.record_discovery_update("202", 100, None, {
+            "chat_id": "125", "chat_type": "private", "sender_id": "125",
+            "message_id": 1, "message_date": int(time.time()), "text": "oldest"})
+        bot = next(b for b in self.store.list_bots() if b["id"] == "101")
+        self.api.updates = [self.callback(1), self.callback(2, message_id=2, sender=124)]
+        self.receiver.poll_bot(bot)
+        self.store.record_discovery_update("202", 101, None, {
+            "chat_id": "125", "chat_type": "private", "sender_id": "125",
+            "message_id": 2, "message_date": int(time.time()), "text": "fourth"})
+        self.api.updates = [self.callback(3, message_id=3, sender=124)]
+        self.receiver.poll_bot(bot)
+        all_events = self.store.read_inbox(limit=10)
+        events = all_events["events"]
+        self.assertEqual(["third", "first", "other", "third", "other"],
+                         [e["destination"] for e in events])
+        self.assertEqual(["text", "approval", "shopping.feedback", "text", "approval"],
+                         [e["event_type"] for e in events])
+        self.assertFalse(all_events["more"])
+        self.assertEqual(["101", "202"], all_events["bot_ids"])
+        first = self.store.read_inbox(limit=2)
+        self.assertEqual(events[:2], first["events"])
+        self.assertTrue(first["more"])
+        self.assertEqual([events[2], events[4]], self.store.read_inbox(destination="other")["events"])
+        self.assertEqual([events[0], events[3]], self.store.read_inbox(event_type="text")["events"])
+        self.assertEqual([events[1], events[2]], self.store.read_inbox(context="proposal:42")["events"])
+        both = self.store.read_inbox(event_type="approval", context="proposal:42", limit=1)
+        self.assertEqual([events[1]], both["events"])
+        self.assertFalse(both["more"])
+        self.assertTrue(self.store.read_inbox(event_type="approval", limit=1)["more"])
+        self.assertEqual([events[2]], self.store.read_inbox(destination="other",
+            event_type="shopping.feedback", context="proposal:42")["events"])
+        self.assertEqual([], self.store.read_inbox(destination="first", context="proposal:other")["events"])
+        self.assertEqual(events, Store(self.path, self.key).read_inbox(limit=10)["events"])
+        ids = [e["id"] for e in events]
+        result = self.store.ack_inbox(event_ids=ids)
+        self.assertEqual({"settled": ids, "not_pending": []}, result)
+        self.assertEqual({"settled": [], "not_pending": ids}, self.store.ack_inbox(event_ids=ids))
+        self.api.updates = [self.callback(4), self.callback(5, message_id=2, sender=124)]
+        self.receiver.poll_bot(bot)
+        self.assertEqual([], self.store.read_inbox()["events"])
+
+    def test_unscoped_mcp_ack_and_receiver_status(self):
+        from datetime import datetime, timezone, timedelta
+        import os
+        self.store.add_bot("202", "second_bot", "Second", "fake-token-2")
+        third = self.store.add_destination("third", "202", "125", "Third", "private")
+        self.store.set_inbound("third", third["binding_id"], True)
+        self.send()
+        # Poll only the first bot: the second is initially unobserved.
+        self.api.updates = [self.callback(1)]
+        self.receiver.poll_bot(next(b for b in self.store.list_bots() if b["id"] == "101"))
+        with patch.object(app, "_service", self.service), patch.object(app, "_discovery", self.receiver), patch.dict(
+                os.environ, {"TELEGRAM_DISCOVERY_ENABLED": "1", "TELEGRAM_DISCOVERY_GATE_FILE": ""}):
+            result = asyncio.run(app.telegram_inbox_read())
+            self.assertEqual("receiver_unavailable", result["status"])
+            self.assertEqual("not_started", result["receiver"]["bots"]["202"]["state"])
+            self.assertEqual("approval", result["events"][0]["event_type"])
+            self.assertEqual("ok", asyncio.run(app.telegram_inbox_read("first"))["status"])
+            self.receiver.states["202"] = {"state": "polling",
+                "checked_at": (datetime.now(timezone.utc)-timedelta(minutes=4)).isoformat()}
+            self.assertEqual("stale", asyncio.run(app.telegram_inbox_read())["receiver"]["bots"]["202"]["state"])
+            self.receiver.states["202"]["checked_at"] = datetime.now(timezone.utc).isoformat()
+            self.assertEqual("ok", asyncio.run(app.telegram_inbox_read())["status"])
+            event_id = result["events"][0]["id"]
+            self.assertEqual([event_id], asyncio.run(app.telegram_inbox_ack(event_ids=[event_id]))["settled"])
+            self.assertEqual([], asyncio.run(app.telegram_inbox_read())["events"])
+            with patch.dict(os.environ, {"TELEGRAM_DISCOVERY_ENABLED": "0"}):
+                result = asyncio.run(app.telegram_inbox_read())
+                self.assertEqual("disabled", result["receiver"]["state"])
+                self.assertEqual("receiver_unavailable", result["status"])

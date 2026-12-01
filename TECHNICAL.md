@@ -53,7 +53,8 @@ for inbound-enabled private destinations, bound to the current bot/chat/user
 and destination binding. Core grants authorize agent access; scope IDs remain
 internal authorization generations. Inbox insertion and offset
 advancement share a SQLite transaction. See [Inbound inbox](docs/inbound-inbox.md)
-for the new independently grantable MCP read/ack tools, backpressure and private
+for independently grantable MCP read/ack tools, optional global filters,
+explicit cross-destination ACK, backpressure and private
 administration. Management supports discovered-chat review, ignoring, approving,
 destination impact reports, guarded rebind/delete, Inbound and bot toggles.
 

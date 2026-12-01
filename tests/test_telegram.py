@@ -40,7 +40,12 @@ class TelegramBoundaryTests(unittest.TestCase):
             self.assertIn("destination", params)
             self.assertNotIn("scope_id", params)
             self.assertNotIn("sender_ids", params)
-        self.assertEqual("text", signature(telegram_inbox_read).parameters["event_type"].default)
+        for name in ("destination", "event_type", "context"):
+            self.assertIsNone(signature(telegram_inbox_read).parameters[name].default)
+        self.assertIsNone(signature(telegram_inbox_ack).parameters["destination"].default)
+        from inspect import Parameter
+        self.assertIs(Parameter.empty, signature(telegram_inbox_ack).parameters["event_ids"].default)
+        self.assertIs(Parameter.empty, signature(telegram_send_interactive).parameters["destination"].default)
 
     def test_no_gateway_import_and_mcp_catalog(self):
         blocker = RejectCore()
