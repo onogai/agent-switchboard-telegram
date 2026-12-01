@@ -7,6 +7,8 @@ import hashlib
 import hmac
 import os
 import re
+import sqlite3
+from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -130,6 +132,31 @@ async def send_telegram(message: str) -> str:
     return f"Telegram message sent (ID: {delivery['message_ids'][0]})."
 
 
+async def telegram_inbox_read(scope_id: str, limit: int = 5) -> dict:
+    """Read pending untrusted text for a privately granted scope; never acknowledges."""
+    try:
+        result = await asyncio.to_thread(delivery_service().store.read_inbox, scope_id, limit)
+    except sqlite3.Error:
+        raise DeliveryError("Inbox storage unavailable") from None
+    bot_id = result.pop("bot_id")
+    state = discovery_receiver().states.get(bot_id, {"state": "not_started"})
+    if not _discovery_enabled() or not _discovery_gate_open():
+        state = {"state": "disabled"}
+    elif state["state"] == "polling" and (
+            datetime.now(timezone.utc) - datetime.fromisoformat(state["checked_at"]) > timedelta(minutes=3)):
+        state = {"state": "stale"}
+    return {"status": "ok" if state["state"] == "polling" else "receiver_unavailable",
+            "receiver": state, **result}
+
+
+async def telegram_inbox_ack(scope_id: str, event_ids: list[str]) -> dict:
+    """Settle successfully handled events only within the granted scope; retry is safe."""
+    try:
+        return await asyncio.to_thread(delivery_service().store.ack_inbox, scope_id, event_ids)
+    except sqlite3.Error:
+        raise DeliveryError("Inbox storage unavailable") from None
+
+
 mcp = FastMCP("Telegram Delivery")
 mcp.tool(list_destinations, annotations=ToolAnnotations(
     read_only_hint=True, destructive_hint=False, open_world_hint=False))
@@ -139,6 +166,10 @@ mcp.tool(telegram_upsert_summary, annotations=ToolAnnotations(
     read_only_hint=False, destructive_hint=True, open_world_hint=False))
 mcp.tool(send_telegram, annotations=ToolAnnotations(
     read_only_hint=False, destructive_hint=True, open_world_hint=False))
+mcp.tool(telegram_inbox_read, annotations=ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, open_world_hint=False))
+mcp.tool(telegram_inbox_ack, annotations=ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False))
 
 
 def response(value: dict, status: int = 200):
@@ -241,6 +272,26 @@ async def approve_discovered(request):
                                    data["slug"], bot_id, chat_id, data["label"])
 
 
+async def inbox_scopes(request):
+    return await asyncio.to_thread(delivery_service().store.inbox_admin)
+
+
+async def grant_inbox(request):
+    data = await body(request)
+    if set(data) != {"bot_id", "chat_id", "sender_id"}:
+        raise DeliveryError("bot_id, chat_id and sender_id required")
+    return await asyncio.to_thread(delivery_service().store.grant_inbox,
+                                   data["bot_id"], data["chat_id"], data["sender_id"])
+
+
+async def revoke_inbox(request):
+    data = await body(request)
+    if set(data) != {"confirm"} or data["confirm"] is not True:
+        raise DeliveryError("Explicit revoke confirmation required; pending events will be discarded")
+    return await asyncio.to_thread(delivery_service().store.revoke_inbox,
+                                   request.path_params["scope_id"])
+
+
 async def destinations(request):
     return {"destinations": await asyncio.to_thread(delivery_service().store.destinations)}
 
@@ -335,6 +386,9 @@ management_routes = [
     Route("/internal/discovered", management(discovered)),
     Route("/internal/discovered/{bot_id}/{chat_id}", management(ignore_discovered), methods=["PUT"]),
     Route("/internal/discovered/{bot_id}/{chat_id}/approve", management(approve_discovered), methods=["POST"]),
+    Route("/internal/inbox/scopes", management(inbox_scopes)),
+    Route("/internal/inbox/scopes", management(grant_inbox), methods=["POST"]),
+    Route("/internal/inbox/scopes/{scope_id}/revoke", management(revoke_inbox), methods=["POST"]),
     Route("/internal/destinations", management(destinations)),
     Route("/internal/destinations", management(add_destination), methods=["POST"]),
     Route("/internal/destinations/{slug}", management(toggle_destination), methods=["PUT"]),

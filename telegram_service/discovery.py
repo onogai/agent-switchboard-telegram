@@ -1,4 +1,4 @@
-"""Minimal Telegram update receiver: discover chats, never ingest/store message bodies."""
+"""Single Telegram update receiver for discovery and explicitly authorized text."""
 from __future__ import annotations
 
 import re
@@ -60,6 +60,33 @@ def parse_chat_update(update: dict, bot_id: str, bot_username: str) -> dict | No
     }
 
 
+def parse_inbound_update(update: dict) -> dict | None:
+    """Extract ordinary human text; authorization is checked in the DB transaction."""
+    message = update.get("message")
+    if not isinstance(message, dict) or message.get("sender_chat") or message.get("via_bot"):
+        return None
+    sender = message.get("from")
+    chat = message.get("chat")
+    text = message.get("text")
+    if (not isinstance(sender, dict) or sender.get("is_bot") is not False
+            or type(sender.get("id")) is not int or sender["id"] <= 0
+            or not isinstance(chat, dict) or type(chat.get("id")) is not int
+            or chat.get("type") not in ("private", "group", "supergroup")
+            or type(message.get("message_id")) is not int or message["message_id"] <= 0
+            or type(message.get("date")) is not int or message["date"] <= 0
+            or not isinstance(text, str) or not text.strip() or len(text) > 4096
+            or text.lstrip().startswith("/")):
+        return None
+    try:
+        if len(text.encode("utf-16-le")) > 8192:
+            return None
+    except UnicodeError:
+        return None
+    return {"chat_id": str(chat["id"]), "chat_type": chat["type"],
+            "sender_id": str(sender["id"]), "message_id": message["message_id"],
+            "message_date": message["date"], "text": text}
+
+
 class ChatDiscovery:
     """One receiver inside the Telegram container; no public HTTP routes or agents."""
     def __init__(self, service: TelegramDelivery):
@@ -85,12 +112,16 @@ class ChatDiscovery:
             updates = self.service.api.call(token, "getUpdates", payload)
             if not isinstance(updates, list):
                 raise BotApiError("telegram_invalid_updates")
+            if any(not isinstance(u, dict) or type(u.get("update_id")) is not int
+                   or u["update_id"] < 0 for u in updates):
+                raise BotApiError("telegram_invalid_updates")
             count = 0
-            for update in updates:
-                if not isinstance(update, dict) or type(update.get("update_id")) is not int:
-                    raise BotApiError("telegram_invalid_updates")
+            for update in sorted(updates, key=lambda u: u["update_id"]):
                 event = parse_chat_update(update, bot_id, bot["username"])
-                self.service.store.record_discovery_update(bot_id, update["update_id"], event)
+                if not self.service.store.record_discovery_update(
+                        bot_id, update["update_id"], event, parse_inbound_update(update)):
+                    self.states[bot_id] = {"state": "inbox_full", "detail": "inbox_capacity"}
+                    return count
                 count += int(event is not None)
             self.states[bot_id] = {"state": "polling",
                                    "checked_at": datetime.now(timezone.utc).isoformat()}
@@ -104,5 +135,7 @@ class ChatDiscovery:
             return 0
 
     def poll_once(self) -> int:
+        # Disable is suspension: leave Telegram's retained backlog unsettled
+        # until polling resumes. The store separately enforces current grants.
         return sum(self.poll_bot(bot) for bot in self.service.store.list_bots()
                    if bot["enabled"])
