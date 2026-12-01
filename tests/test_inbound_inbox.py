@@ -334,7 +334,8 @@ class InboxTests(unittest.TestCase):
         self.store.add_bot("202", "second_bot", "Second", "fake-token-2")
         third = self.store.add_destination("third", "202", "125", "Third", "private")
         self.store.set_inbound("third", third["binding_id"], True)
-        self.poll(update(1), update(2, sender=124, chat=124))
+        self.api.updates = [update(1), update(2, sender=124, chat=124)]
+        self.receiver.poll_bot(next(b for b in self.store.list_bots() if b["id"] == "101"))
         self.store.record_discovery_update("202", 1, None, {
             "chat_id": "125", "chat_type": "private", "sender_id": "125",
             "message_id": 1, "message_date": int(time.time()), "text": "third"})

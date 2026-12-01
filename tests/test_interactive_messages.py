@@ -491,11 +491,14 @@ class InteractiveTests(unittest.TestCase):
         self.store.record_discovery_update("202", 100, None, {
             "chat_id": "125", "chat_type": "private", "sender_id": "125",
             "message_id": 1, "message_date": int(time.time()), "text": "oldest"})
-        self.poll(self.callback(1), self.callback(2, message_id=2, sender=124))
+        bot = next(b for b in self.store.list_bots() if b["id"] == "101")
+        self.api.updates = [self.callback(1), self.callback(2, message_id=2, sender=124)]
+        self.receiver.poll_bot(bot)
         self.store.record_discovery_update("202", 101, None, {
             "chat_id": "125", "chat_type": "private", "sender_id": "125",
             "message_id": 2, "message_date": int(time.time()), "text": "fourth"})
-        self.poll(self.callback(3, message_id=3, sender=124))
+        self.api.updates = [self.callback(3, message_id=3, sender=124)]
+        self.receiver.poll_bot(bot)
         all_events = self.store.read_inbox(limit=10)
         events = all_events["events"]
         self.assertEqual(["third", "first", "other", "third", "other"],
@@ -522,7 +525,8 @@ class InteractiveTests(unittest.TestCase):
         result = self.store.ack_inbox(event_ids=ids)
         self.assertEqual({"settled": ids, "not_pending": []}, result)
         self.assertEqual({"settled": [], "not_pending": ids}, self.store.ack_inbox(event_ids=ids))
-        self.poll(self.callback(4), self.callback(5, message_id=2, sender=124))
+        self.api.updates = [self.callback(4), self.callback(5, message_id=2, sender=124)]
+        self.receiver.poll_bot(bot)
         self.assertEqual([], self.store.read_inbox()["events"])
 
     def test_unscoped_mcp_ack_and_receiver_status(self):
