@@ -676,14 +676,18 @@ class Store:
         if not isinstance(scope_id, str) or not _INBOX_ID.fullmatch(scope_id):
             raise DeliveryError("Inbox scope unavailable")
 
-    @staticmethod
-    def _active_inbox_scope(db, destination):
-        scope = db.execute("""SELECT s.* FROM destinations d
-            JOIN inbox_scopes s ON s.binding_id=d.binding_id
-                AND s.bot_id=d.bot_id AND s.chat_id=d.chat_id AND s.sender_id=d.chat_id
-            JOIN bots b ON b.id=d.bot_id
-            WHERE d.slug=? AND d.chat_type='private' AND d.enabled=1 AND b.enabled=1""",
-            (destination,)).fetchone()
+    _ACTIVE_INBOX_SCOPES = """SELECT s.*, d.slug AS destination FROM destinations d
+        JOIN inbox_scopes s ON s.binding_id=d.binding_id
+            AND s.bot_id=d.bot_id AND s.chat_id=d.chat_id AND s.sender_id=d.chat_id
+        JOIN bots b ON b.id=d.bot_id
+        WHERE d.chat_type='private' AND d.enabled=1 AND b.enabled=1
+            AND (? IS NULL OR d.slug=?)"""
+
+    @classmethod
+    def _active_inbox_scope(cls, db, destination):
+        if not isinstance(destination, str):
+            raise DeliveryError("Inbound destination unavailable")
+        scope = db.execute(cls._ACTIVE_INBOX_SCOPES, (destination, destination)).fetchone()
         if not scope:
             raise DeliveryError("Inbound destination unavailable")
         return scope
@@ -774,9 +778,9 @@ class Store:
         return "accepted", {"label": choice["label"], "received_at": stamp,
                             "chat_id": request["chat_id"], "message_id": event["message_id"]}
 
-    def read_inbox(self, destination: str, limit: int = 5, event_type: str = "text",
-                   context: str | None = None) -> dict:
-        if not isinstance(event_type, str) or not EVENT_TYPE.fullmatch(event_type):
+    def read_inbox(self, destination: str | None = None, limit: int = 5,
+                   event_type: str | None = None, context: str | None = None) -> dict:
+        if event_type is not None and (not isinstance(event_type, str) or not EVENT_TYPE.fullmatch(event_type)):
             raise DeliveryError("Invalid inbox event type")
         if context is not None and (not isinstance(context, str) or not 1 <= len(context) <= 1024):
             raise DeliveryError("Invalid inbox context")
@@ -784,37 +788,44 @@ class Store:
             raise DeliveryError("Inbox limit must be between 1 and 10")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            scope = self._active_inbox_scope(db, destination)
-            rows = db.execute("""SELECT id,event_type,bot_id,chat_id,sender_id,chat_type,
-                update_id,message_id,message_date,text,received_at,
-                callback_id,request_id,binding_id,context,choice_id FROM inbox_events
-                WHERE scope_id=? AND event_type=? AND (? IS NULL OR context=?)
-                ORDER BY rowid LIMIT ?""",
-                (scope["id"], event_type, context, context, limit + 1)).fetchall()
+            if destination is not None:
+                self._active_inbox_scope(db, destination)
+            params = (destination, destination)
+            bot_ids = sorted({r["bot_id"] for r in db.execute(self._ACTIVE_INBOX_SCOPES, params)})
+            rows = db.execute(f"""WITH active AS ({self._ACTIVE_INBOX_SCOPES})
+                SELECT e.id,e.event_type,e.bot_id,e.chat_id,e.sender_id,e.chat_type,
+                e.update_id,e.message_id,e.message_date,e.text,e.received_at,
+                e.callback_id,e.request_id,e.binding_id,e.context,e.choice_id,a.destination
+                FROM inbox_events e JOIN active a ON a.id=e.scope_id
+                WHERE (? IS NULL OR e.event_type=?) AND (? IS NULL OR e.context=?)
+                ORDER BY e.rowid LIMIT ?""",
+                (*params, event_type, event_type, context, context, limit + 1)).fetchall()
             events = []
             for row in rows[:limit]:
                 event = {k: v for k, v in dict(row).items() if v is not None}
                 if event["event_type"] != "text":
                     event.pop("text")
                 events.append(event)
-            return {"bot_id": scope["bot_id"], "events": events,
-                    "more": len(rows) > limit}
+            return {"bot_ids": bot_ids, "events": events, "more": len(rows) > limit}
 
-    def ack_inbox(self, destination: str, event_ids: list[str]) -> dict:
+    def ack_inbox(self, destination: str | None = None, event_ids: list[str] | None = None) -> dict:
         if (not isinstance(event_ids, list) or not 1 <= len(event_ids) <= INBOX_BATCH_LIMIT
                 or any(not isinstance(i, str) or not _INBOX_ID.fullmatch(i) for i in event_ids)
                 or len(set(event_ids)) != len(event_ids)):
             raise DeliveryError("Provide 1-10 distinct inbox event IDs")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            scope = self._active_inbox_scope(db, destination)
+            if destination is not None:
+                self._active_inbox_scope(db, destination)
             settled = []
             not_pending = []
             for event_id in event_ids:
-                result = db.execute("DELETE FROM inbox_events WHERE scope_id=? AND id=?",
-                                    (scope["id"], event_id))
+                result = db.execute(f"""DELETE FROM inbox_events WHERE id=? AND scope_id IN
+                    (SELECT id FROM ({self._ACTIVE_INBOX_SCOPES}))""",
+                    (event_id, destination, destination))
                 (settled if result.rowcount else not_pending).append(event_id)
             return {"settled": settled, "not_pending": not_pending}
+
 
     def discovered_chats(self) -> list[dict]:
         with self.connect() as db:

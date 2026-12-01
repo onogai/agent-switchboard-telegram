@@ -150,27 +150,37 @@ async def telegram_send_interactive(destination: str, text: str, event_type: str
             if k not in {"bot_id", "chat_id", "logical_idempotency_key"}}
 
 
-async def telegram_inbox_read(destination: str, limit: int = 5, event_type: str = "text",
-                              context: str | None = None) -> dict:
-    """Read pending events for one inbound-enabled private destination and exact type/context; never acknowledges."""
+async def telegram_inbox_read(destination: str | None = None, limit: int = 5,
+                              event_type: str | None = None, context: str | None = None) -> dict:
+    """Read pending events across active inbound destinations; optional exact filters combine with AND. Never acknowledges."""
     try:
         result = await asyncio.to_thread(delivery_service().store.read_inbox,
                                          destination, limit, event_type, context)
     except sqlite3.Error:
         raise DeliveryError("Inbox storage unavailable") from None
-    bot_id = result.pop("bot_id")
-    state = discovery_receiver().states.get(bot_id, {"state": "not_started"})
-    if not _discovery_enabled() or not _discovery_gate_open():
-        state = {"state": "disabled"}
-    elif state["state"] == "polling" and (
-            datetime.now(timezone.utc) - datetime.fromisoformat(state["checked_at"]) > timedelta(minutes=3)):
-        state = {"state": "stale"}
-    return {"status": "ok" if state["state"] == "polling" else "receiver_unavailable",
-            "receiver": state, **result}
+    bot_ids = result.pop("bot_ids")
+    enabled = _discovery_enabled() and _discovery_gate_open()
+    states = {}
+    for bot_id in bot_ids:
+        state = discovery_receiver().states.get(bot_id, {"state": "not_started"})
+        if not enabled:
+            state = {"state": "disabled"}
+        elif state["state"] == "polling" and (
+                datetime.now(timezone.utc) - datetime.fromisoformat(state["checked_at"]) > timedelta(minutes=3)):
+            state = {"state": "stale"}
+        states[bot_id] = state
+    healthy = enabled and all(s["state"] == "polling" for s in states.values())
+    if destination is not None:
+        receiver = states[bot_ids[0]]
+    else:
+        receiver = {"state": ("disabled" if not enabled else "no_active_destinations" if not bot_ids
+                              else "polling" if healthy else "unavailable"), "bots": states}
+    return {"status": "ok" if healthy else "receiver_unavailable",
+            "receiver": receiver, **result}
 
 
-async def telegram_inbox_ack(destination: str, event_ids: list[str]) -> dict:
-    """Settle successfully handled events only within the current inbound destination; retry is safe."""
+async def telegram_inbox_ack(event_ids: list[str], destination: str | None = None) -> dict:
+    """Settle explicit successfully handled event IDs across active inbound destinations, optionally one destination; retry is safe."""
     try:
         return await asyncio.to_thread(delivery_service().store.ack_inbox, destination, event_ids)
     except sqlite3.Error:

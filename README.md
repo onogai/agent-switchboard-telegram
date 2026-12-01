@@ -16,9 +16,13 @@ No Gateway or Queue Python package is required.
 MCP tools: `list_destinations`, `telegram_send`,
 `telegram_upsert_summary`, and optional compatibility alias
 `send_telegram` (requires explicit `TELEGRAM_DEFAULT_DESTINATION`).
-Optional inbound text: `telegram_inbox_read` and `telegram_inbox_ack`.
+Optional inbound: `telegram_inbox_read` and `telegram_inbox_ack`.
+Read supports independent optional destination, event_type and context filters;
+without filters it returns all pending events across active inbound destinations.
+Text-only consumers must explicitly pass event_type="text". ACK accepts explicit
+event IDs across active destinations when destination is omitted.
 Enable Inbound on a private destination in the Manager panel. Agents use
-destination slugs for read/ACK; Core tool grants are the only agent authorization.
+optional destination slugs for read/ACK; Core tool grants are the only agent authorization.
 Groups and channels remain outbound-only. See [Inbound inbox operations](docs/inbound-inbox.md)
 for migration, lifecycle, consumer semantics and T3 acceptance.
 

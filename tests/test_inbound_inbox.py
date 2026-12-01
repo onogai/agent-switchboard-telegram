@@ -327,3 +327,58 @@ class InboxTests(unittest.TestCase):
                 self.store.read_inbox(kind)
             with self.assertRaises(DeliveryError):
                 self.store.ack_inbox(kind, ["a"*32])
+
+    def test_global_access_excludes_suspended_detached_and_revoked(self):
+        first = self.grant()
+        other = self.grant("other")
+        self.store.add_bot("202", "second_bot", "Second", "fake-token-2")
+        third = self.store.add_destination("third", "202", "125", "Third", "private")
+        self.store.set_inbound("third", third["binding_id"], True)
+        self.poll(update(1), update(2, sender=124, chat=124))
+        self.store.record_discovery_update("202", 1, None, {
+            "chat_id": "125", "chat_type": "private", "sender_id": "125",
+            "message_id": 1, "message_date": int(time.time()), "text": "third"})
+        ids = [e["id"] for e in self.store.read_inbox()["events"]]
+        self.assertEqual(3, len(ids))
+        self.store.set_destination(first, False)
+        self.store.set_bot("202", False)
+        # Simulate a detached legacy scope with retained pending data.
+        with self.store.connect() as db:
+            db.execute("UPDATE inbox_scopes SET binding_id=NULL WHERE chat_id='124'")
+        self.assertEqual([], self.store.read_inbox()["events"])
+        self.assertEqual([], self.store.read_inbox()["bot_ids"])
+        self.assertEqual({"settled": [], "not_pending": ids}, self.store.ack_inbox(event_ids=ids))
+        for dest in (first, other, "third", "missing", ""):
+            with self.assertRaises(DeliveryError):
+                self.store.read_inbox(dest)
+            with self.assertRaises(DeliveryError):
+                self.store.ack_inbox(dest, ids)
+        self.store.set_destination(first, True)
+        self.store.set_bot("202", True)
+        self.assertEqual([ids[0], ids[2]], [e["id"] for e in self.store.read_inbox()["events"]])
+        binding = self.store.get_destination(first)["binding_id"]
+        self.store.set_inbound(first, binding, False, True)
+        self.store.set_inbound(first, binding, True)
+        self.assertEqual({"settled": [ids[2]], "not_pending": ids[:2]}, self.store.ack_inbox(event_ids=ids))
+        self.assertEqual([], self.store.read_inbox()["events"])
+
+    def test_global_ack_validation_and_transaction_rollback(self):
+        self.grant()
+        self.grant("other")
+        self.poll(update(1), update(2, sender=124, chat=124))
+        ids = [e["id"] for e in self.store.read_inbox()["events"]]
+        for invalid in (None, [], [ids[0], ids[0]], ["invalid"], ["a"*32]*11):
+            with self.assertRaises(DeliveryError):
+                self.store.ack_inbox(event_ids=invalid)
+        for args in ({"event_type": ""}, {"context": ""}, {"limit": 0}, {"limit": 11}):
+            with self.assertRaises(DeliveryError):
+                self.store.read_inbox(**args)
+        with self.store.connect() as db:
+            db.execute("""CREATE TRIGGER fail_ack BEFORE DELETE ON inbox_events
+                WHEN OLD.chat_id='124' BEGIN SELECT RAISE(ABORT,'test'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.ack_inbox(event_ids=ids)
+        self.assertEqual(ids, [e["id"] for e in self.store.read_inbox()["events"]])
+        with self.store.connect() as db:
+            db.execute("DROP TRIGGER fail_ack")
+        self.assertEqual(ids, self.store.ack_inbox(event_ids=ids)["settled"])

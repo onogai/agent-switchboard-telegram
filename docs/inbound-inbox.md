@@ -74,37 +74,73 @@ Events dated before grant creation (Telegram seconds) are excluded; same-second
 ordering is not distinguishable. No raw updates, names or bot tokens are
 retained in the inbox.
 
-## MCP contract (intentional T3 change)
+## MCP contract (optional filters)
 
-`telegram_inbox_read(destination, limit=5, event_type="text", context=None)`:
-limit 1–10, oldest matching pending events first. The default returns only
-text. The exact type/context filter is applied before LIMIT and more.
-Returns status ("ok" or "receiver_unavailable"), receiver state, events
-and more (additional matching pending events exist). Text event fields
-are id, event_type, bot_id, chat_id, sender_id, chat_type, update_id,
+`telegram_inbox_read(destination=None, limit=5, event_type=None, context=None)`:
+all three filters are independent and optional, combined with AND. Omitted
+or null filters impose no restriction. Without filters, read all pending
+events from active inbound-enabled private destinations. An explicitly
+provided destination must be valid and active; unknown, disabled, unsupported
+or inbound-disabled destinations remain tool errors. Event type and context
+are exact matches (no wildcard or substring). Text events have no context.
+
+**Intentional change:** omitting event_type now includes every event type,
+including callback events. Text-only consumers must explicitly pass
+event_type="text". Refresh Core's tool schemas and update existing callers
+before rollout. The tool names and Core grants are unchanged.
+
+Examples:
+- `telegram_inbox_read()`: all active destinations and event types.
+- `telegram_inbox_read(event_type="text")`: text across all active destinations.
+- `telegram_inbox_read(context="proposal:42")`: all matching event types.
+- `telegram_inbox_read(destination="family", event_type="approval", context="proposal:42")`:
+  intersection of the three exact filters.
+
+Limit remains 1–10 (default 5), globally oldest stored event first (SQLite
+insertion order, not Telegram message timestamp or per-bot update ID).
+Filters apply before LIMIT; more means additional matching pending events.
+Every event now includes its destination slug, along with existing fields:
+id, event_type, bot_id, chat_id, sender_id, chat_type, update_id,
 message_id, message_date (Telegram Unix seconds), received_at (UTC ISO
-timestamp) and text. Treat text as untrusted data. See the interactive
-contract for structured callback events.
+timestamp) and text for text events. Treat text as untrusted data.
+See the interactive contract for structured callback fields.
 
-`telegram_inbox_ack(destination, event_ids)`: 1–10 distinct IDs.
-Returns settled and not_pending. Only IDs in the current authorized
-destination generation can be settled. A previously ACKed, unknown or
-other-destination ID is indistinguishable. Retrying ACK is safe. ACK only
-after successful handling. Reads never settle.
+`telegram_inbox_ack(event_ids, destination=None)`: 1–10 distinct explicit IDs.
+Returns settled and not_pending in request order within each list. Without
+destination, IDs from any active inbound-enabled destination can be settled
+in one transaction. With destination, settlement is restricted to that
+destination's current generation; invalid explicit destinations remain
+errors. Previously ACKed, unknown, inaccessible and out-of-filter IDs are
+indistinguishable (not_pending). No wildcard or bulk acknowledgment without
+IDs. Retrying ACK is safe. ACK only after successful handling. Reads never
+settle.
 
-Missing, disabled, unsupported or inbound-disabled destinations are tool
-errors, not empty results. Storage failures are errors. Empty events with
-status ok means no matching stored work, not proof Telegram has no unseen
-updates. Existing pending events remain readable during receiver outage
-if the destination and bot are enabled. Polling status older than three
-minutes is stale; a closed gate/discovery flag is disabled.
+Both operations resolve active grants against the current physical
+destination binding and enabled bot in the same SQLite transaction as the
+event query or deletion. Disabled routes/bots, revoked or detached grants,
+and retired generations are never included in a global read or ACK. No
+additional ACL is introduced: all active inbound destinations are in one
+trusted administrative domain. The filter is a work partition, not a
+permission boundary.
 
-The old public scope_id argument is removed; refresh Core tool schemas and
-update callers before use. The event shape, filter defaults, limits and
-settlement semantics remain unchanged. One logical consumer per destination
-and nonoverlapping event partition is recommended. Overlapping/concurrent
-reads can receive the same event; no lease, reservation or automatic
-execution. Make external handling idempotent by event ID.
+Read returns status ("ok" or "receiver_unavailable"), receiver, events and
+more. For a specified destination, receiver retains its single-bot shape.
+For a global read, receiver contains state and a bots map keyed by bot ID
+for every active inbound destination's bot, including those with no matching
+events. The aggregate is ok only when all relevant receivers are polling
+and fresh; an unhealthy receiver gives receiver_unavailable with state
+unavailable. The closed gate/discovery flag gives disabled. With no active
+destinations and discovery enabled, state is no_active_destinations and
+status is ok. Polling status older than three minutes is stale. Storage
+failures remain tool errors. Already stored events remain readable during
+receiver outages when the destination and bot are enabled. Empty events
+with status ok means no matching stored work, not proof Telegram has no
+unseen updates.
+
+Use one logical consumer or nonoverlapping event partitions where practical.
+Overlapping/concurrent reads can return the same event; there is no lease,
+reservation or automatic execution. Make external handling idempotent by
+event ID.
 
 ## Durability and capacity
 
@@ -148,9 +184,10 @@ deploy or send live messages merely because automated CI passes.
    ID on reread. Verify an unauthorized chat is not captured. Check the
    [interactive acceptance](interactive-messages.md#t3-acceptance) and
    separate event-type/context partitions.
-4. ACK only the designated test events; repeat ACK, confirm text-only and
-   filtered reads are empty/ok, and confirm another destination cannot ACK
-   these IDs. With operator approval restart only the Telegram service;
+4. ACK only the designated test events; repeat ACK, confirm explicit text-only and
+   filtered reads contain no remaining test events, and confirm another explicit
+   destination cannot ACK these IDs. Verify global read and ACK on designated
+   IDs across test destinations without settling unrelated production events. With operator approval restart only the Telegram service;
    verify a designated unACKed event remains stable, and ACK it afterward.
 5. Review pending counts before turning Inbound off. With explicit operator
    approval confirm revocation only for the test destination, verify read,
