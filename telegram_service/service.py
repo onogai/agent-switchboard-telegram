@@ -77,7 +77,7 @@ class TelegramDelivery:
         return self.store.finish(record["delivery_id"], "accepted", ids)
 
     def send_interactive(self, destination: str, text: str, event_type: str,
-                         context: str, choices: list[dict], sender_ids: list[str],
+                         context: str, choices: list[dict],
                          idempotency_key: str, policy: str = "once",
                          expires_in_seconds: int = 3600, parse_mode: str | None = None) -> dict:
         """Send one interactive message; only a confirmed delivery activates its choices."""
@@ -97,10 +97,6 @@ class TelegramDelivery:
                     or not choice["label"].strip() or units(choice["label"]) > 64):
                 raise DeliveryError("Invalid or duplicate interactive choice")
             ids.add(choice["id"])
-        if (not isinstance(sender_ids, list) or not 1 <= len(sender_ids) <= 20
-                or any(not isinstance(i, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", i)
-                       for i in sender_ids) or len(set(sender_ids)) != len(sender_ids)):
-            raise DeliveryError("Provide 1-20 distinct responder IDs")
         if policy not in ("once", "per_sender"):
             raise DeliveryError("Invalid response policy")
         if type(expires_in_seconds) is not int or not 1 <= expires_in_seconds <= 604800:
@@ -111,13 +107,16 @@ class TelegramDelivery:
         if len(parts) != 1:
             raise DeliveryError("Interactive text must fit in one Telegram message")
         config = {"event_type": event_type, "context": context, "choices": choices,
-                  "sender_ids": sorted(sender_ids), "policy": policy,
+                  "policy": policy,
                   "expires_in_seconds": expires_in_seconds}
         private_choices = [{**choice, "token": secrets.token_urlsafe(16)} for choice in choices]
         with self._summary_lock:
             target, token = self.store.active_target(destination)
-            if target["chat_type"] not in ("private", "group", "supergroup"):
-                raise DeliveryError("Interactive destination must be a private chat or group")
+            if target["chat_type"] != "private":
+                raise DeliveryError("Interactive destination must be an inbound-enabled private chat")
+            # Keep the T2 request fingerprint compatible with existing private
+            # sends. The store checks and snapshots the actual grant atomically.
+            config["sender_ids"] = [target["chat_id"]]
             record, first = self.store.begin(
                 destination, "interactive", {"text": text, "parse_mode": parse_mode, **config},
                 idempotency_key, target["binding_id"], {**config, "choices": private_choices})

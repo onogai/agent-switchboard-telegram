@@ -54,17 +54,21 @@ class InteractiveTests(unittest.TestCase):
         self.key = Fernet.generate_key().decode()
         self.store = Store(self.path, self.key)
         self.store.add_bot("101", "test_bot", "Test", "fake-token")
+        self.scope = "first"
+        self.other = "other"
+        for destination, chat in ((self.scope, "123"), (self.other, "124")):
+            route = self.store.add_destination(destination, "101", chat, destination, "private")
+            self.store.set_inbound(destination, route["binding_id"], True)
         self.store.add_destination("group", "101", "-100", "Group", "supergroup")
-        self.scope = self.store.grant_inbox("101", "-100", "123")["id"]
-        self.other = self.store.grant_inbox("101", "-100", "124")["id"]
+        self.scope_id = next(s["id"] for s in self.store.inbox_admin()["scopes"] if s["chat_id"] == "123")
         self.api = FakeAPI()
         self.service = TelegramDelivery(self.store, self.api)
         self.receiver = ChatDiscovery(self.service)
 
     def send(self, key="key", **overrides):
-        args = dict(destination="group", text="Choose", event_type="approval",
+        args = dict(destination=self.scope, text="Choose", event_type="approval",
                     context="proposal:42", choices=[{"id": "yes", "label": "Approve"},
-                    {"id": "no", "label": "Reject"}], sender_ids=["123", "124"],
+                    {"id": "no", "label": "Reject"}],
                     idempotency_key=key)
         return self.service.send_interactive(**{**args, **overrides})
 
@@ -72,7 +76,7 @@ class InteractiveTests(unittest.TestCase):
         data = self.api.messages[message_id-1]["reply_markup"]["inline_keyboard"][choice][0]["callback_data"]
         query = {"id": f"q{update_id}", "from": {"id": sender, "is_bot": False},
                  "data": data, "message": {"message_id": message_id,
-                 "date": int(time.time()), "chat": {"id": -100, "type": "supergroup"}}}
+                 "date": int(time.time()), "chat": {"id": int(self.api.messages[message_id-1]["chat_id"]), "type": "private"}}}
         return {"update_id": update_id, "callback_query": {**query, **overrides}}
 
     def poll(self, *updates):
@@ -91,10 +95,10 @@ class InteractiveTests(unittest.TestCase):
         self.assertEqual("HTML", self.api.messages[0]["parse_mode"])
         self.assertTrue(all(1 <= len(row[0]["callback_data"].encode()) <= 64 for row in keyboard))
         self.assertNotIn("proposal:42", str(keyboard))
-        self.assertNotIn(self.scope, str(keyboard))
+        self.assertNotIn(self.scope_id, str(keyboard))
         self.send("feedback", event_type="shopping.feedback", context="deal:7", policy="per_sender")
         text = {"update_id": 1, "message": {"message_id": 90, "date": int(time.time()),
-                "chat": {"id": -100, "type": "supergroup"}, "from": {"id": 123, "is_bot": False},
+                "chat": {"id": 123, "type": "private"}, "from": {"id": 123, "is_bot": False},
                 "text": "free text"}}
         self.poll(text, self.callback(2), self.callback(3, message_id=2, choice=1))
         self.assertTrue(self.api.assert_callbacks_enabled)
@@ -106,7 +110,7 @@ class InteractiveTests(unittest.TestCase):
                                                      "callback_id", "request_id", "message_id")))
         self.assertEqual(result["binding_id"], approval["binding_id"])
         self.assertNotIn("text", approval)
-        self.assertNotIn(self.scope, str(approval))
+        self.assertNotIn(self.scope_id, str(approval))
         self.assertEqual([], self.read(context="proposal:other"))
         self.assertEqual("no", self.read(kind="shopping.feedback", context="deal:7")[0]["choice_id"])
         self.assertFalse(self.store.read_inbox(self.scope, 1, "approval")["more"])
@@ -131,7 +135,7 @@ class InteractiveTests(unittest.TestCase):
         self.poll(self.callback(6, 2), self.callback(7, 2, sender=124, choice=1),
                   self.callback(8, 2, choice=1))
         self.assertEqual("yes", self.read()[0]["choice_id"])
-        self.assertEqual("no", self.read(self.other)[0]["choice_id"])
+        self.assertEqual([], self.read(self.other))
         self.assertEqual(1, len(self.read()))
 
     def test_wrong_identity_and_binding_revoke_regrant(self):
@@ -145,24 +149,29 @@ class InteractiveTests(unittest.TestCase):
                   self.callback(3, message=wrong_chat), self.callback(4, data=wrong_token),
                   self.callback(5, data="arbitrary"), self.callback(6, **{"from": {"id": 123, "is_bot": True}}))
         self.assertEqual([], self.read())
-        self.store.revoke_inbox(self.scope)
-        self.scope = self.store.grant_inbox("101", "-100", "123")["id"]
+        binding = self.store.get_destination(self.scope)["binding_id"]
+        self.store.set_inbound(self.scope, binding, False, True)
+        self.store.set_inbound(self.scope, binding, True)
         self.poll(self.callback(7))
         self.assertEqual([], self.read())
-        old = self.store.get_destination("group")
-        self.store.record_discovery_update("101", 8, {"chat_id": "-200", "chat_type": "supergroup",
-                                     "title": "New", "source": "membership", "present": True})
-        self.store.rebind_destination("group", old["binding_id"], "101", "-200", "supergroup", "Group")
-        self.poll(self.callback(9, sender=124))
+        self.send("before-rebind")
+        old = self.store.get_destination(self.scope)
+        self.store.record_discovery_update("101", 8, {"chat_id": "125", "chat_type": "private",
+                                     "title": "New", "source": "command", "present": True})
+        moved = self.store.rebind_destination(self.scope, old["binding_id"], "101", "125", "private", "New")
+        self.store.set_inbound(self.scope, moved["binding_id"], True)
+        self.poll(self.callback(9, message_id=2))
+        self.assertEqual([], self.read())
         self.assertEqual([], self.read(self.other))
 
     def test_expiry_cleanup_keeps_pending_and_rejects_late_click(self):
         self.send(policy="per_sender", expires_in_seconds=60)
+        self.send("unanswered", expires_in_seconds=60)
         self.poll(self.callback(1))
         event = self.read()[0]
         with self.store.connect() as db:
             db.execute("UPDATE interactive_requests SET expires_at=0")
-        self.poll(self.callback(2, sender=124))
+        self.poll(self.callback(2, message_id=2))
         self.assertEqual([], self.read(self.other))
         self.assertEqual([event], self.read())
         with self.store.connect() as db:
@@ -222,7 +231,7 @@ class InteractiveTests(unittest.TestCase):
             self.assertIsNone(self.store.discovery_offset("101"))
             self.assertEqual([], self.api.answers)
         one = parse_callback_update(self.callback(1))
-        two = parse_callback_update(self.callback(2, sender=124))
+        two = parse_callback_update(self.callback(2, choice=1))
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(self.store.record_callback_update, "101", i, event)
                        for i, event in ((1, one), (2, two))]
@@ -231,11 +240,16 @@ class InteractiveTests(unittest.TestCase):
         self.assertEqual(1, len(self.read()) + len(self.read(self.other)))
 
     def test_validation_and_no_implicit_grant(self):
-        for args in ({"sender_ids": ["999"]}, {"event_type": "text"}, {"context": ""},
+        for args in ({"destination": "group"}, {"destination": "missing"}, {"event_type": "text"}, {"context": ""},
                      {"choices": [{"id": "a", "label": "A"}]}, {"policy": "unlimited"},
                      {"expires_in_seconds": 0}, {"text": "a" * 4097}, {"idempotency_key": ""}):
             with self.assertRaises(DeliveryError, msg=str(args)):
                 self.send(**args)
+        route = self.store.get_destination(self.scope)
+        self.store.set_inbound(self.scope, route["binding_id"], False, True)
+        with self.assertRaises(DeliveryError):
+            self.send()
+        self.store.set_inbound(self.scope, route["binding_id"], True)
         self.assertEqual([], self.api.messages)
         self.assertEqual([], self.store.recent())
         with patch("telegram_service.store.INTERACTIVE_CAPACITY", 0):
@@ -245,7 +259,7 @@ class InteractiveTests(unittest.TestCase):
 
     def test_migration_preserves_t1_event_and_offset(self):
         self.store.record_discovery_update("101", 1, None, {
-            "chat_id": "-100", "chat_type": "supergroup", "sender_id": "123",
+            "chat_id": "123", "chat_type": "private", "sender_id": "123",
             "message_id": 1, "message_date": int(time.time()), "text": "original"})
         old = self.store.read_inbox(self.scope)["events"]
         # Reconstruct the exact T1 table, retaining its original data.
@@ -270,14 +284,14 @@ class InteractiveTests(unittest.TestCase):
         self.poll(self.callback(2), self.callback(3, sender=124))
         self.assertEqual(old, self.store.read_inbox(self.scope)["events"])
         self.assertEqual(1, len(self.read()))
-        self.assertEqual(1, len(self.read(self.other)))
+        self.assertEqual(0, len(self.read(self.other)))
         self.assertEqual(old, Store(self.path, self.key).read_inbox(self.scope)["events"])
 
     def test_mcp_filter_and_send_contract(self):
         with patch.object(app, "_service", self.service), patch.object(app, "_discovery", self.receiver):
-            result = asyncio.run(app.telegram_send_interactive("group", "Choose", "approval",
+            result = asyncio.run(app.telegram_send_interactive(self.scope, "Choose", "approval",
                 "proposal:42", [{"id": "y", "label": "Yes"}, {"id": "n", "label": "No"}],
-                ["123"], "mcp"))
+                "mcp"))
             self.assertEqual("accepted", result["status"])
             self.assertNotIn("bot_id", result)
             self.poll(self.callback(1))
@@ -286,3 +300,48 @@ class InteractiveTests(unittest.TestCase):
             self.assertEqual("y", result["events"][0]["choice_id"])
             self.assertEqual([result["events"][0]["id"]],
                              asyncio.run(app.telegram_inbox_ack(self.scope, [result["events"][0]["id"]]))["settled"])
+
+    def test_t2_grant_and_callback_migration(self):
+        # Reconstruct pre-T3 grant schema; existing T2 request retains its
+        # original responder generation and accepted pending events.
+        self.send("old")
+        self.send("unanswered")
+        self.poll(self.callback(1))
+        event = self.read()[0]
+        with self.store.connect() as db:
+            db.execute("DROP INDEX inbox_destination_binding")
+            db.execute("ALTER TABLE inbox_scopes DROP COLUMN binding_id")
+        self.store = Store(self.path, self.key)
+        self.service = TelegramDelivery(self.store, self.api)
+        self.receiver = ChatDiscovery(self.service)
+        self.assertTrue(self.store.get_destination(self.scope)["inbound_enabled"])
+        self.assertEqual(self.scope_id, next(s["id"] for s in self.store.inbox_admin()["scopes"] if s["chat_id"] == "123"))
+        self.assertEqual([event], self.read())
+        self.poll(self.callback(2, message_id=2))
+        self.assertEqual(2, len(self.read()))
+        self.assertEqual("accepted", self.send("old")["status"])
+        self.assertEqual(2, len(self.api.messages))
+
+    def test_unmatched_and_retired_legacy_grants_are_not_attached(self):
+        old = self.store.get_destination(self.scope)
+        self.store.delete_destination(self.scope, old["binding_id"])
+        self.store.add_destination(self.scope, "101", "123", "First", "private")
+        with self.store.connect() as db:
+            db.execute("DROP INDEX inbox_destination_binding")
+            db.execute("ALTER TABLE inbox_scopes DROP COLUMN binding_id")
+            db.execute("INSERT INTO inbox_scopes(id,bot_id,chat_id,sender_id,granted_at) VALUES(?,?,?,?,?)",
+                       ("a"*32, "101", "123", "123", 1))
+            db.execute("INSERT INTO inbox_scopes(id,bot_id,chat_id,sender_id,granted_at) VALUES(?,?,?,?,?)",
+                       ("b"*32, "101", "-100", "123", 1))
+        self.store = Store(self.path, self.key)
+        self.assertFalse(self.store.get_destination(self.scope)["inbound_enabled"])
+        self.assertFalse(self.store.get_destination("group")["inbound_enabled"])
+        self.assertTrue(self.store.get_destination(self.other)["inbound_enabled"])
+        self.assertEqual(2, sum(s["binding_id"] is None for s in self.store.inbox_admin()["scopes"]))
+        with self.assertRaises(DeliveryError):
+            self.read()
+        with self.assertRaises(DeliveryError):
+            self.store.set_inbound(self.scope, self.store.get_destination(self.scope)["binding_id"], True)
+        self.store.revoke_inbox("a"*32)
+        self.store.set_inbound(self.scope, self.store.get_destination(self.scope)["binding_id"], True)
+        self.assertEqual([], self.read())

@@ -18,12 +18,17 @@ class TelegramUiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Telegram Delivery", response.text)
                 self.assertIn("Chats &amp; routes", response.text)
                 self.assertNotIn("x" * 48, response.text)
+                self.assertIn('data-action="toggle-inbound"', response.text)
+                self.assertIn("Pending inbound events", response.text)
+                self.assertIn("expected_binding_id", response.text)
 
     async def test_ui_api_alias_is_private(self):
         with patch.dict(os.environ, {"TELEGRAM_ADMIN_TOKEN": "x" * 48}):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                          base_url="http://example.test") as client:
                 self.assertEqual(401, (await client.get("/internal/ui/api/bots")).status_code)
+                self.assertEqual(401, (await client.put("/internal/ui/api/destinations/test/inbound",
+                    json={"expected_binding_id":"test","enabled":True})).status_code)
 
     async def test_ui_uses_manager_locale_without_its_own_settings(self):
         with patch.dict(os.environ, {"TELEGRAM_ADMIN_TOKEN": "x" * 48}):

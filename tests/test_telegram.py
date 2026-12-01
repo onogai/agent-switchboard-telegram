@@ -31,6 +31,17 @@ class TelegramBoundaryTests(unittest.TestCase):
                     asyncio.run(module.send_telegram("😀" * 3000))
         self.assertEqual(received, [("alerts", "Test message", None)])
 
+    def test_destination_only_inbound_contract(self):
+        from inspect import signature
+        from telegram_service.app import (telegram_inbox_read, telegram_inbox_ack,
+                                           telegram_send_interactive)
+        for fn in (telegram_inbox_read, telegram_inbox_ack, telegram_send_interactive):
+            params = signature(fn).parameters
+            self.assertIn("destination", params)
+            self.assertNotIn("scope_id", params)
+            self.assertNotIn("sender_ids", params)
+        self.assertEqual("text", signature(telegram_inbox_read).parameters["event_type"].default)
+
     def test_no_gateway_import_and_mcp_catalog(self):
         blocker = RejectCore()
         sys.meta_path.insert(0, blocker)

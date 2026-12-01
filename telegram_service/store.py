@@ -186,7 +186,33 @@ class Store:
                     idempotency_key=?,logical_idempotency_key=? WHERE id=?""",
                     (binding, bot_id, chat_id, scoped, row["idempotency_key"], row["id"]))
         self._initialize_interactive()
+        self._initialize_destination_inbound()
         self.path.chmod(0o600)
+
+    def _initialize_destination_inbound(self):
+        # One-time attachment of unambiguous legacy private grants. Do not
+        # infer authority from an outbound route or attach a retired grant.
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(inbox_scopes)")}
+            if "binding_id" not in columns:
+                db.execute("ALTER TABLE inbox_scopes ADD COLUMN binding_id TEXT REFERENCES destination_bindings(id)")
+                db.execute("""UPDATE inbox_scopes AS s SET binding_id=(
+                    SELECT d.binding_id FROM destinations d
+                    WHERE d.bot_id=s.bot_id AND d.chat_id=s.chat_id
+                        AND d.chat_type='private' AND s.sender_id=s.chat_id
+                        AND NOT EXISTS (SELECT 1 FROM destination_bindings h
+                            WHERE h.bot_id=s.bot_id AND h.chat_id=s.chat_id
+                            AND h.retired_at IS NOT NULL
+                            AND (strftime('%s',h.retired_at) IS NULL
+                                 OR CAST(strftime('%s',h.retired_at) AS INTEGER)>=s.granted_at))
+                        AND NOT EXISTS (SELECT 1 FROM inbox_events e WHERE e.scope_id=s.id
+                            AND (e.bot_id<>s.bot_id OR e.chat_id<>s.chat_id OR e.sender_id<>s.sender_id
+                                 OR e.chat_type<>'private' OR (e.event_type<>'text'
+                                     AND (e.binding_id IS NULL OR e.binding_id<>d.binding_id))))
+                )""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS inbox_destination_binding
+                ON inbox_scopes(binding_id) WHERE binding_id IS NOT NULL""")
 
     def _initialize_interactive(self):
         # Replace T1's table-level message uniqueness with a text-only index.
@@ -297,13 +323,22 @@ class Store:
 
     def get_destination(self, slug: str) -> dict:
         with self.connect() as db:
-            row = db.execute("SELECT d.*, b.enabled AS bot_enabled FROM destinations d "
-                             "JOIN bots b ON b.id=d.bot_id WHERE d.slug=?", (slug,)).fetchone()
+            row = db.execute("""SELECT d.*, b.enabled AS bot_enabled,
+                    s.id IS NOT NULL AS inbound_enabled,
+                    (SELECT COUNT(*) FROM inbox_events e WHERE e.scope_id=s.id) AS inbound_pending
+                FROM destinations d JOIN bots b ON b.id=d.bot_id
+                LEFT JOIN inbox_scopes s ON s.binding_id=d.binding_id
+                    AND s.bot_id=d.bot_id AND s.chat_id=d.chat_id
+                    AND s.sender_id=d.chat_id AND d.chat_type='private'
+                WHERE d.slug=?""", (slug,)).fetchone()
         if row is None:
             raise DeliveryError("Unknown destination")
         return {"slug": row["slug"], "bot_id": row["bot_id"], "chat_id": row["chat_id"],
                 "label": row["label"], "chat_type": row["chat_type"],
-                "binding_id": row["binding_id"], "enabled": bool(row["enabled"]), "bot_enabled": bool(row["bot_enabled"])}
+                "binding_id": row["binding_id"], "enabled": bool(row["enabled"]),
+                "bot_enabled": bool(row["bot_enabled"]),
+                "inbound_enabled": bool(row["inbound_enabled"]),
+                "inbound_pending": row["inbound_pending"]}
 
     def destinations(self, active_only: bool = False) -> list[dict]:
         with self.connect() as db:
@@ -323,7 +358,9 @@ class Store:
                 (dest["binding_id"],)).fetchone()[0]
         return {"slug": slug, "binding_id": dest["binding_id"],
                 "bot_id": dest["bot_id"], "chat_id": dest["chat_id"],
-                "summary_count": summaries, "delivery_count": deliveries}
+                "summary_count": summaries, "delivery_count": deliveries,
+                "inbound_pending": dest["inbound_pending"],
+                "inbound_enabled": dest["inbound_enabled"]}
 
     @staticmethod
     def _archive_summaries(db, dest: sqlite3.Row) -> int:
@@ -354,11 +391,12 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             dest = self._expect_binding(db, slug, expected_binding_id)
             count = self._archive_summaries(db, dest)
+            discarded = self._revoke_binding(db, dest["binding_id"])
             db.execute("UPDATE destination_bindings SET retired_at=? WHERE id=?",
                        (now(), dest["binding_id"]))
             db.execute("DELETE FROM destinations WHERE slug=?", (slug,))
         return {"deleted": True, "slug": slug, "retired_binding_id": expected_binding_id,
-                "archived_summaries": count}
+                "archived_summaries": count, "discarded_pending": discarded}
 
     def rebind_destination(self, slug: str, expected_binding_id: str,
                            bot_id: str, chat_id: str, chat_type: str,
@@ -386,6 +424,7 @@ class Store:
             if used:
                 raise DeliveryError("Chat already belongs to destination " + used["slug"])
             self._archive_summaries(db, old)
+            discarded = self._revoke_binding(db, old["binding_id"])
             db.execute("UPDATE destination_bindings SET retired_at=? WHERE id=?",
                        (now(), old["binding_id"]))
             db.execute("""INSERT INTO destination_bindings
@@ -396,7 +435,7 @@ class Store:
                 SET bot_id=?,chat_id=?,chat_type=?,label=?,binding_id=?
                 WHERE slug=?""",
                 (bot_id, chat_id, chat_type, label.strip(), binding, slug))
-        return self.get_destination(slug)
+        return {**self.get_destination(slug), "discarded_pending": discarded}
 
     def set_destination(self, slug: str, enabled: bool) -> dict:
         if type(enabled) is not bool:
@@ -428,6 +467,8 @@ class Store:
             if binding_id is not None and route["binding_id"] != binding_id:
                 raise DeliveryError("Destination binding changed; retry with fresh route")
             binding_id = route["binding_id"]
+            if interactive is not None:
+                scope = self._active_inbox_scope(db, destination)
             scoped_key = f"{binding_id}:{key}" if key else None
             if key:
                 old = db.execute("SELECT * FROM deliveries WHERE idempotency_key=?",
@@ -457,18 +498,7 @@ class Store:
                 self._cleanup_interactive(db)
                 if db.execute("SELECT COUNT(*) FROM interactive_requests").fetchone()[0] >= INTERACTIVE_CAPACITY:
                     raise DeliveryError("Interactive request capacity reached")
-                active = db.execute("""SELECT d.enabled,b.enabled AS bot_enabled FROM destinations d
-                    JOIN bots b ON b.id=d.bot_id WHERE d.binding_id=?""", (binding_id,)).fetchone()
-                if not active or not active["enabled"] or not active["bot_enabled"]:
-                    raise DeliveryError("Destination is unavailable")
-                responders = {}
-                for sender_id in interactive["sender_ids"]:
-                    scope = db.execute("""SELECT id FROM inbox_scopes
-                        WHERE bot_id=? AND chat_id=? AND sender_id=?""",
-                        (route["bot_id"], route["chat_id"], sender_id)).fetchone()
-                    if not scope:
-                        raise DeliveryError("Responder is not authorized for this destination")
-                    responders[sender_id] = scope["id"]
+                responders = {scope["sender_id"]: scope["id"]}
                 db.execute("""INSERT INTO interactive_requests
                     (id,event_type,context,choices,responders,policy,expires_at)
                     VALUES(?,?,?,?,?,?,?)""", (delivery_id, interactive["event_type"],
@@ -580,29 +610,46 @@ class Store:
                 """, (bot_id, update_id + 1, stamp))
         return outcome
 
-    def grant_inbox(self, bot_id: str, chat_id: str, sender_id: str) -> dict:
-        """Explicit physical identity grant, never published in the MCP catalog."""
-        if (not isinstance(bot_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", bot_id)
-                or not isinstance(chat_id, str) or not re.fullmatch(r"-?[1-9][0-9]{0,19}", chat_id)
-                or not isinstance(sender_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", sender_id)):
-            raise DeliveryError("Concrete numeric bot, chat and sender IDs required")
+    @staticmethod
+    def _revoke_binding(db, binding_id: str) -> int:
+        pending = db.execute("""SELECT COUNT(*) FROM inbox_events e
+            JOIN inbox_scopes s ON s.id=e.scope_id WHERE s.binding_id=?""",
+            (binding_id,)).fetchone()[0]
+        db.execute("DELETE FROM inbox_scopes WHERE binding_id=?", (binding_id,))
+        return pending
+
+    def set_inbound(self, destination: str, expected_binding_id: str,
+                    enabled: bool, confirm: bool = False) -> dict:
+        if type(enabled) is not bool:
+            raise DeliveryError("enabled must be a boolean")
+        if not enabled and confirm is not True:
+            raise DeliveryError("Explicit confirmation required; pending events will be discarded")
+        discarded = 0
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            bot = db.execute("SELECT enabled FROM bots WHERE id=?", (bot_id,)).fetchone()
-            if not bot or not bot["enabled"]:
-                raise DeliveryError("Bot is unavailable")
-            existing = db.execute("""SELECT * FROM inbox_scopes
-                WHERE bot_id=? AND chat_id=? AND sender_id=?""",
-                (bot_id, chat_id, sender_id)).fetchone()
-            if existing:
-                return dict(existing)
-            if db.execute("SELECT COUNT(*) FROM inbox_scopes").fetchone()[0] >= INBOX_SCOPE_CAPACITY:
-                raise DeliveryError("Inbound authorization capacity reached")
-            scope = {"id": uuid.uuid4().hex, "bot_id": bot_id, "chat_id": chat_id,
-                     "sender_id": sender_id, "granted_at": int(datetime.now(timezone.utc).timestamp())}
-            db.execute("""INSERT INTO inbox_scopes(id,bot_id,chat_id,sender_id,granted_at)
-                VALUES(:id,:bot_id,:chat_id,:sender_id,:granted_at)""", scope)
-            return scope
+            route = self._expect_binding(db, destination, expected_binding_id)
+            if route["chat_type"] != "private" or not re.fullmatch(r"[1-9][0-9]{0,19}", route["chat_id"]):
+                raise DeliveryError("Inbound is available only for private destinations")
+            if enabled:
+                bot = db.execute("SELECT enabled FROM bots WHERE id=?", (route["bot_id"],)).fetchone()
+                if not route["enabled"] or not bot or not bot["enabled"]:
+                    raise DeliveryError("Destination is disabled")
+                existing = db.execute("""SELECT * FROM inbox_scopes
+                    WHERE bot_id=? AND chat_id=? AND sender_id=?""",
+                    (route["bot_id"], route["chat_id"], route["chat_id"])).fetchone()
+                if existing:
+                    if existing["binding_id"] != route["binding_id"]:
+                        raise DeliveryError("Detached legacy grant: revoke it through private Admin before enabling")
+                else:
+                    if db.execute("SELECT COUNT(*) FROM inbox_scopes").fetchone()[0] >= INBOX_SCOPE_CAPACITY:
+                        raise DeliveryError("Inbound authorization capacity reached")
+                    db.execute("""INSERT INTO inbox_scopes
+                        (id,bot_id,chat_id,sender_id,granted_at,binding_id)
+                        VALUES(?,?,?,?,?,?)""", (uuid.uuid4().hex, route["bot_id"],
+                        route["chat_id"], route["chat_id"], int(time.time()), route["binding_id"]))
+            else:
+                discarded = self._revoke_binding(db, route["binding_id"])
+        return {**self.get_destination(destination), "discarded_pending": discarded}
 
     def inbox_admin(self) -> dict:
         with self.connect() as db:
@@ -628,18 +675,25 @@ class Store:
         if not isinstance(scope_id, str) or not _INBOX_ID.fullmatch(scope_id):
             raise DeliveryError("Inbox scope unavailable")
 
-    @classmethod
-    def _active_inbox_scope(cls, db, scope_id):
-        cls._validate_inbox_id(scope_id)
-        scope = db.execute("""SELECT s.* FROM inbox_scopes s JOIN bots b ON b.id=s.bot_id
-            WHERE s.id=? AND b.enabled=1""", (scope_id,)).fetchone()
+    @staticmethod
+    def _active_inbox_scope(db, destination):
+        scope = db.execute("""SELECT s.* FROM destinations d
+            JOIN inbox_scopes s ON s.binding_id=d.binding_id
+                AND s.bot_id=d.bot_id AND s.chat_id=d.chat_id AND s.sender_id=d.chat_id
+            JOIN bots b ON b.id=d.bot_id
+            WHERE d.slug=? AND d.chat_type='private' AND d.enabled=1 AND b.enabled=1""",
+            (destination,)).fetchone()
         if not scope:
-            raise DeliveryError("Inbox scope unavailable")
+            raise DeliveryError("Inbound destination unavailable")
         return scope
 
     @staticmethod
     def _capture_inbox(db, bot_id, update_id, event, stamp) -> bool:
+        if event["chat_type"] != "private" or event["sender_id"] != event["chat_id"]:
+            return True
         scope = db.execute("""SELECT s.id FROM inbox_scopes s JOIN bots b ON b.id=s.bot_id
+            JOIN destinations d ON d.binding_id=s.binding_id AND d.bot_id=s.bot_id
+                AND d.chat_id=s.chat_id AND d.chat_type='private' AND d.enabled=1
             WHERE s.bot_id=? AND s.chat_id=? AND s.sender_id=? AND b.enabled=1
             AND s.granted_at<=?""",
             (bot_id, event["chat_id"], event["sender_id"], event["message_date"])).fetchone()
@@ -672,13 +726,14 @@ class Store:
     def _capture_callback(db, bot_id, update_id, event, stamp):
         # Callback data only selects an existing request and choice. Authority
         # comes from the confirmed delivery, binding and current scope generation.
-        if not event.get("request_id"):
+        if (not event.get("request_id") or event["chat_type"] != "private"
+                or event["sender_id"] != event["chat_id"]):
             return "ignored"
         request = db.execute("""SELECT r.*,l.binding_id,l.bot_id,l.chat_id,l.message_ids,
                 d.chat_type FROM interactive_requests r
             JOIN deliveries l ON l.id=r.id
             JOIN destinations d ON d.binding_id=l.binding_id AND d.bot_id=l.bot_id
-                AND d.chat_id=l.chat_id AND d.enabled=1
+                AND d.chat_id=l.chat_id AND d.enabled=1 AND d.chat_type='private'
             JOIN bots b ON b.id=l.bot_id AND b.enabled=1
             WHERE r.id=? AND l.status='accepted' AND l.bot_id=? AND l.chat_id=?
                 AND r.expires_at>?""",
@@ -687,8 +742,8 @@ class Store:
                 or request["chat_type"] != event["chat_type"]):
             return "ignored"
         scope = db.execute("""SELECT id FROM inbox_scopes
-            WHERE bot_id=? AND chat_id=? AND sender_id=?""",
-            (bot_id, event["chat_id"], event["sender_id"])).fetchone()
+            WHERE bot_id=? AND chat_id=? AND sender_id=? AND binding_id=?""",
+            (bot_id, event["chat_id"], event["sender_id"], request["binding_id"])).fetchone()
         if not scope or json.loads(request["responders"]).get(event["sender_id"]) != scope["id"]:
             return "ignored"
         choices = json.loads(request["choices"])
@@ -717,7 +772,7 @@ class Store:
              request["binding_id"], request["context"], choice["id"]))
         return "accepted"
 
-    def read_inbox(self, scope_id: str, limit: int = 5, event_type: str = "text",
+    def read_inbox(self, destination: str, limit: int = 5, event_type: str = "text",
                    context: str | None = None) -> dict:
         if not isinstance(event_type, str) or not EVENT_TYPE.fullmatch(event_type):
             raise DeliveryError("Invalid inbox event type")
@@ -727,13 +782,13 @@ class Store:
             raise DeliveryError("Inbox limit must be between 1 and 10")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            scope = self._active_inbox_scope(db, scope_id)
+            scope = self._active_inbox_scope(db, destination)
             rows = db.execute("""SELECT id,event_type,bot_id,chat_id,sender_id,chat_type,
                 update_id,message_id,message_date,text,received_at,
                 callback_id,request_id,binding_id,context,choice_id FROM inbox_events
                 WHERE scope_id=? AND event_type=? AND (? IS NULL OR context=?)
                 ORDER BY rowid LIMIT ?""",
-                (scope_id, event_type, context, context, limit + 1)).fetchall()
+                (scope["id"], event_type, context, context, limit + 1)).fetchall()
             events = []
             for row in rows[:limit]:
                 event = {k: v for k, v in dict(row).items() if v is not None}
@@ -743,19 +798,19 @@ class Store:
             return {"bot_id": scope["bot_id"], "events": events,
                     "more": len(rows) > limit}
 
-    def ack_inbox(self, scope_id: str, event_ids: list[str]) -> dict:
+    def ack_inbox(self, destination: str, event_ids: list[str]) -> dict:
         if (not isinstance(event_ids, list) or not 1 <= len(event_ids) <= INBOX_BATCH_LIMIT
                 or any(not isinstance(i, str) or not _INBOX_ID.fullmatch(i) for i in event_ids)
                 or len(set(event_ids)) != len(event_ids)):
             raise DeliveryError("Provide 1-10 distinct inbox event IDs")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            self._active_inbox_scope(db, scope_id)
+            scope = self._active_inbox_scope(db, destination)
             settled = []
             not_pending = []
             for event_id in event_ids:
                 result = db.execute("DELETE FROM inbox_events WHERE scope_id=? AND id=?",
-                                    (scope_id, event_id))
+                                    (scope["id"], event_id))
                 (settled if result.rowcount else not_pending).append(event_id)
             return {"settled": settled, "not_pending": not_pending}
 

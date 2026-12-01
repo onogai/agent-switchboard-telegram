@@ -1,163 +1,167 @@
-# T1 inbound inbox
+# Destination-based inbound inbox (T1–T3)
 
-## Private administration and authorization
+## Operator configuration
 
-No inbound grants are created by upgrade, discovery, destination approval or
-rebind. No new service, ingress or database is required. Inbound uses the
-existing receiver and respects TELEGRAM_DISCOVERY_ENABLED and the managed
-discovery gate. One receiver per bot; do not remove a webhook or bypass a gate.
+Inbound is opt-in for private destinations only. Existing outbound routes
+do not automatically acquire a grant. Open the Telegram Destinations panel
+in Manager and use **Enable inbound** on the private destination. The
+verified private chat ID is also the sole allowed sender ID. The scope ID
+remains an internal authorization generation, not an agent credential.
+Groups, supergroups and channels remain outbound-only.
 
-Use the existing private Admin API with the existing Bearer admin token
-(or the equivalent authenticated Manager proxy under /internal/ui/api).
-No UI panel is added in T1; the API is the operator interface.
+- list_destinations includes inbound_enabled for each enabled destination.
+- Private GET /internal/destinations and /internal/destinations/{slug}/impact
+  show inbound_enabled and inbound_pending.
+- Private PUT /internal/destinations/{slug}/inbound with
+  {"expected_binding_id":"<current binding>","enabled":true} creates the
+  grant idempotently. To turn it off, use enabled=false and confirm=true.
+  The UI displays the pending count before confirmation. Revocation discards
+  all pending events for that binding, including arrivals between review and
+  confirmation; the response reports the actual discarded_pending count.
+  A stale binding is rejected. Enabling again creates a fresh generation.
+- Private GET /internal/inbox/scopes still exposes migration diagnostics,
+  pending counts, and durable first/last overflow timestamps per bot to
+  authenticated operators. POST /internal/inbox/scopes is removed.
+  Private POST /internal/inbox/scopes/{id}/revoke with {"confirm":true}
+  remains available for explicit cleanup of detached legacy grants.
 
-- GET /internal/inbox/scopes lists grants, pending counts, capacity and
-  durable first/last overflow timestamps per bot. It does not return text.
-- POST /internal/inbox/scopes with JSON
-  {"bot_id":"101","chat_id":"123","sender_id":"123"} explicitly grants a
-  concrete physical identity. IDs are strings; obtain them from a trusted
-  operator source (private chat ID equals user ID; group sender IDs must
-  be verified separately). Repeating a grant returns the existing grant.
-  No username, wildcard or destination alias is accepted.
-- POST /internal/inbox/scopes/{id}/revoke with {"confirm":true} deletes that
-  grant and its pending events atomically; the response reports discarded
-  pending count. Regrant generates a different scope capability.
-  Disable a bot for a temporary suspension, not revocation. The normal
-  receiver loop stops polling it, and reads/ACK are rejected while disabled.
-  Stored pending events and grants are preserved. On re-enable, the receiver
-  resumes from its saved offset: messages sent during the disabled interval
-  can be captured if Telegram still retains them and the sender/chat grant
-  authorizes them. There is no disabled-period timestamp exclusion. Telegram
-  retains updates for at most 24 hours, so backlog recovery is not guaranteed.
-  A poll already in flight when disabled can still settle an update without
-  capturing it (the storage transaction checks current bot authorization).
-  Revoke a scope instead of disabling the bot when permanently withdrawing
-  permission; regrant creates a new capability and grant-time cutoff.
+The private Admin API requires the existing bearer admin token; the
+Manager proxy also enforces its browser session and CSRF. Core tool
+permissions are the only agent authorization layer: an agent granted read,
+ACK or interactive send can use that tool on any inbound-enabled private
+destination. The addon has no per-agent ACL, secret or caller identity.
+Keep the upstream private; grant the three tools independently in Core.
+Filters partition work, not authority. Outbound permission alone cannot
+enable inbound.
 
-The returned random scope ID is a bearer capability (private operator data),
-not a public label. Give it only to the intended trusted consumer; do not
-include it in inbound Telegram messages. Core tool grants are still required
-independently for read and ACK. There is no MCP scope enumeration. All calls
-with the same capability have the same rights; the upstream has no per-caller
-identity, so this is not a per-user ACL or multi-subscriber broker.
-Core administrators and private state/log operators remain trusted. Outbound
-routes are independent and cannot implicitly authorize or transfer inbound scope.
+## Migration and lifecycle
 
-Only ordinary human text from message updates is accepted, with concrete
-from.id, chat.id, message_id and date. No anonymous sender_chat, via_bot,
-bot-generated message, slash command (including /register), edits, channel
-posts or media-only messages. Button callbacks follow the separate
-[T2 interactive contract](interactive-messages.md). Telegram group privacy settings can
-prevent ordinary messages reaching the bot; configure an isolated test bot
-appropriately if using groups. Events dated before the grant's Telegram-second
-timestamp are excluded (same-second timestamps cannot distinguish order).
-No names, raw updates, or bot tokens are retained in the inbox.
+The additive migration attaches each existing unambiguous private grant to
+its matching current bot/chat destination binding when sender_id equals
+chat_id. Existing valid scope IDs, text and callback events, event IDs,
+requests, response ledgers, offsets and delivery history are preserved.
+A grant is left detached if it has no matching private destination, the
+physical route was retired at or after its grant timestamp (including the
+same-second ambiguity), or its pending events have incompatible transport
+identity or callback binding. Detached grants and their pending records
+are retained for operator inspection/explicit discard, but cannot capture,
+read, ACK or authorize interactive responses via MCP. A detached grant
+matching a desired private identity must be explicitly revoked through
+private Admin before enabling a new grant. Detached records still count
+toward storage limits. Reopening the database does not repeat attachment.
 
-## MCP contract
+Rebind/delete already require explicit binding confirmation. They revoke the
+old attached grant and discard its pending events atomically; impact and
+result report the counts. New or recreated destinations start with inbound
+off even if they reuse the same slug or physical chat. No old callback can
+be reactivated by enabling the new grant. Already processed decisions
+remain in downstream systems; addon revocation is not a rollback of them.
 
-Grant telegram_inbox_read and telegram_inbox_ack independently in Core
-under the deployed source's public tool names.
+Disabling a bot suspends polling, read/ACK and interactive send without
+revoking grants. Re-enable may recover authorized retained backlog within
+Telegram's 24-hour retention. An in-flight poll may settle without capture
+after authorization changes. Disabling the destination (ordinary route
+toggle) suspends capture/read/ACK/send while preserving its attached grant
+and already pending events. Updates polled while that destination is disabled
+are ignored. To permanently revoke, turn off Inbound. Re-enabling a route
+or bot alone does not create a new grant.
 
-telegram_inbox_read(scope_id, limit=5, event_type="text", context=None):
-limit 1–10, oldest stored matching events first. Default calls retain the
-T1 text-only behavior and envelope. T2 callers select a specific interactive
-event type and optionally its exact opaque context; see
-[interactive messages](interactive-messages.md) for callback fields.
-Returns status ("ok" or "receiver_unavailable"), receiver state, events,
-and more (additional pending events exist). Each event contains id (random
-stable opaque ID), event_type ("text"), bot_id, chat_id, sender_id, chat_type,
-update_id, message_id, message_date (Telegram Unix seconds), received_at
-(UTC ISO timestamp), and text. Treat text strictly as untrusted input.
-An empty events array with status ok means no currently stored work; it is
-not a guarantee that Telegram has no unseen updates. Non-ok receiver status
-is distinct from empty; existing pending events remain readable during a
-receiver outage. Missing/disabled/revoked scope and storage failures are
-tool errors, not empty results. Polling status older than three minutes is
-reported stale; a gate or discovery flag that is off reports disabled.
+Only ordinary human private-chat text from the matching sender is captured.
+No anonymous sender_chat, via_bot, bot-generated message, slash command
+(including /register), edits, channel posts, group messages or media-only
+messages. Button callbacks follow the [interactive contract](interactive-messages.md).
+Events dated before grant creation (Telegram seconds) are excluded; same-second
+ordering is not distinguishable. No raw updates, names or bot tokens are
+retained in the inbox.
 
-telegram_inbox_ack(scope_id, event_ids): 1–10 distinct IDs from a successful
-read; returns settled and not_pending lists. Only IDs belonging to this
-currently authorized scope can be deleted. An unknown, previously settled
-or different-scope ID is indistinguishable and has no effect. ACK retry is
-safe; a revoked or disabled capability is rejected. ACK only after successful
-handling. Reads never settle events.
+## MCP contract (intentional T3 change)
 
-One logical consumer per scope and event partition is the supported operational
-model. Filters partition work, not authority; overlapping readers can still
-receive the same event. Concurrent
-reads can return the same pending events (no lease or reservation). Concurrent
-ACKs are serialized; only one deletes each event. Consumers needing exactly-once
-external side effects must make their handling idempotent using the event ID.
-A crashed consumer can read the same event after restart; there is no attempt
-fence or automatic execution.
+`telegram_inbox_read(destination, limit=5, event_type="text", context=None)`:
+limit 1–10, oldest matching pending events first. The default returns only
+text. The exact type/context filter is applied before LIMIT and more.
+Returns status ("ok" or "receiver_unavailable"), receiver state, events
+and more (additional matching pending events exist). Text event fields
+are id, event_type, bot_id, chat_id, sender_id, chat_type, update_id,
+message_id, message_date (Telegram Unix seconds), received_at (UTC ISO
+timestamp) and text. Treat text as untrusted data. See the interactive
+contract for structured callback events.
 
-## Review decisions and T2 compatibility
+`telegram_inbox_ack(destination, event_ids)`: 1–10 distinct IDs.
+Returns settled and not_pending. Only IDs in the current authorized
+destination generation can be settled. A previously ACKed, unknown or
+other-destination ID is indistinguishable. Retrying ACK is safe. ACK only
+after successful handling. Reads never settle.
 
-R1: disabling is a temporary suspension, including the retained-backlog
-semantics described above. The existing runtime already follows this policy;
-a regression test now uses the normal poll_once path, verifies no polling or
-offset movement while disabled, and checks authorized backlog recovery,
-unauthorized exclusion, stable pending IDs and duplicate replay on re-enable.
+Missing, disabled, unsupported or inbound-disabled destinations are tool
+errors, not empty results. Storage failures are errors. Empty events with
+status ok means no matching stored work, not proof Telegram has no unseen
+updates. Existing pending events remain readable during receiver outage
+if the destination and bot are enabled. Polling status older than three
+minutes is stale; a closed gate/discovery flag is disabled.
 
-R2 (implemented in T2): the inbox table is migrated transactionally to
-text-specific message uniqueness and a separate callback identity index.
-The interactive response ledger prevents duplicate responses even after ACK.
-Original message IDs may repeat across callback events. Existing event IDs,
-scopes, pending content, row order and offsets are preserved.
-
-R3 (implemented in T2): read accepts exact event_type and optional context
-filters within the authorized scope, before LIMIT and more calculation.
-Unfiltered calls default to text. ACK remains explicit and scope-bound.
-See [interactive messages](interactive-messages.md) for the full contract.
+The old public scope_id argument is removed; refresh Core tool schemas and
+update callers before use. The event shape, filter defaults, limits and
+settlement semantics remain unchanged. One logical consumer per destination
+and nonoverlapping event partition is recommended. Overlapping/concurrent
+reads can receive the same event; no lease, reservation or automatic
+execution. Make external handling idempotent by event ID.
 
 ## Durability and capacity
 
-Inbox and discovery writes share the existing SQLite transaction with the next
-Telegram offset. A failed transaction is rolled back; the receiver stops the
-batch rather than settling later updates. Duplicate update IDs are ignored by
-the persisted offset; pending text message identities and callback identities
-have separate uniqueness constraints. The interactive response ledger additionally
-enforces response policy until request expiry.
-Telegram's existing offset reset after a week of inactivity is retained;
-Telegram holds updates for at most 24 hours. ACK deletes content immediately
-from the logical database; no ACK tombstones are needed because the committed
-offset is advanced in the same transaction as insertion. Revocation deletes
-pending content explicitly. SQLite free pages/WAL/backups are not secure erasure.
+T1/T2 guarantees remain: inbox, response ledger (callbacks) and offset
+commit together; failure rolls back and stops the batch. The persisted
+offset suppresses replays; text message identity and callback identity have
+separate uniqueness constraints. The response ledger prevents repeated
+clicks even after ACK until expiry. The existing seven-day offset-reset
+rule remains. ACK removes only the pending event. Revocation discards
+pending content; SQLite free pages/WAL/backups are not secure erasure.
 
-Pending events have no automatic expiry. At most 1000 grants and 1000 pending
-events globally, each text at most 4096 UTF-16 units; callback contexts at most 1024
-characters. Both kinds share capacity; a read returns at most 10 events. When full, the receiver stops on the first authorized event that cannot
-be stored, records durable first/last overflow timestamps and reports inbox_full.
-It will retry the unadvanced offset after capacity frees. No pending events are
-silently evicted. This blocks subsequent updates on that bot, including
-discovery; outbound delivery and other bots remain independent. Monitor the
-private overflow marker and receiver status. If the outage/backpressure exceeds
-Telegram's upstream retention (24 hours), upstream updates may expire; loss
-cannot be counted exactly by this addon. Historical overflow markers remain
-visible after recovery. There is no claim of delivery while the receiver is
-offline. Restore of an older SQLite snapshot can replay/loss events relative
-to external side effects; no cross-system exactly-once guarantee.
+At most 1000 scopes and 1000 pending events globally, including detached
+legacy data, with text at most 4096 UTF-16 units and callback context at
+most 1024 characters. Full inbox stops before settling the next authorized
+update, records durable overflow timestamps and reports inbox_full; no
+silent pending eviction. Subsequent updates on that bot (including
+discovery) are delayed until capacity is available; other bots and outbound
+delivery remain independent. Backpressure/outages beyond Telegram's retention
+can lose unseen updates. Restoring an older snapshot can replay or lose events
+relative to external effects; no cross-system exactly-once guarantee.
 
-## Isolated real-Telegram acceptance (manual)
+## T3 acceptance on the existing instance (operator-assisted)
 
-1. Run bash scripts/test.sh first. Start only an isolated deployment with a
-   new test bot, private test SQLite and distinct credentials. Open its managed
-   gate only after confirming no other receiver owns the bot.
-2. Register the bot through private Admin; send /register and verify discovery.
-   Send ordinary text before grant and wait for a successful poll; verify no
-   scope/pending work. Grant only the chosen private chat/sender IDs.
-3. Send ordinary text; poll telegram_inbox_read with the scope and verify
-   sender, bot, chat, IDs, timestamp and exact text. Send from an unauthorized
-   chat and send /register again; neither is a pending text event.
-4. Read twice without ACK, restart the isolated service, read again and verify
-   same event ID. ACK once and repeat; subsequent read is empty/ok. Disable
-   the bot, send authorized and unauthorized messages while it is disabled,
-   and verify reads/ACK fail. Re-enable within Telegram retention and verify
-   the retained authorized message is delivered once, not the unauthorized
-   one. Close the gate and verify receiver status reports disabled. Revoke
-   the grant and verify old scope cannot read or ACK; regrant creates new ID.
-5. Remove isolated resources. Do not use the production bot, live database,
-   or deploy/merge the feature branch.
+Pending until review and a separately approved controlled update. Do not
+deploy or send live messages merely because automated CI passes.
 
-Automated coverage uses fake Telegram responses and temporary SQLite; real
-Telegram acceptance is a separate operator verification.
+1. Run bash scripts/test.sh; review the feature and confirm the exact commit.
+   Before the controlled update, back up the existing database, image,
+   configuration and matching credentials, run the read-only SQLite
+   preflight on a copy, confirm one receiver and preserve the discovery gate.
+   Follow the targeted existing-instance update and rollback procedure;
+   never start a second receiver or recreate unrelated services.
+2. Refresh Core tool schemas and inspect actual public tool grants. Use an
+   explicitly approved test caller and private destination on the existing
+   bot. Verify ordinary outbound send still works and group/channel routes
+   remain outbound-only. Verify an ungranted caller cannot use read/ACK or
+   interactive send. Do not grant an agent more tools than the test requires.
+3. In Manager, enable Inbound for the test private destination (or verify
+   its valid migrated grant). Send a unique harmless text from Telegram.
+   Read with destination only; verify exact text/identity and stable event
+   ID on reread. Verify an unauthorized chat is not captured. Check the
+   [interactive acceptance](interactive-messages.md#t3-acceptance) and
+   separate event-type/context partitions.
+4. ACK only the designated test events; repeat ACK, confirm text-only and
+   filtered reads are empty/ok, and confirm another destination cannot ACK
+   these IDs. With operator approval restart only the Telegram service;
+   verify a designated unACKed event remains stable, and ACK it afterward.
+5. Review pending counts before turning Inbound off. With explicit operator
+   approval confirm revocation only for the test destination, verify read,
+   ACK and interactive send fail closed, and confirm old buttons cannot
+   create decisions after re-enable. Restore the operator-approved original
+   toggle/grants; do not discard unrelated production events. Do not inject
+   network/storage faults or destructive rebinds on production; automated
+   tests cover those cases.
+6. Record actual commit/image, migration and live test outcomes separately
+   from CI. If any check cannot safely be performed, mark it pending and
+   preserve the backup/rollback path.
+
+Automated tests use fake Telegram and disposable SQLite. Real acceptance
+requires the operator and actual controlled update; it is not claimed here.
