@@ -7,6 +7,7 @@ import re
 import sqlite3
 import time
 import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -53,7 +54,7 @@ class Store:
         return db
 
     def initialize(self):
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS bots(
@@ -132,7 +133,7 @@ class Store:
                 );
             """)
         # Additive migration for deployed SQLite databases.
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             columns = {r["name"] for r in db.execute("PRAGMA table_info(deliveries)")}
             if "telegram_error_code" not in columns:
                 db.execute("ALTER TABLE deliveries ADD COLUMN telegram_error_code INTEGER")
@@ -141,7 +142,7 @@ class Store:
         # Add immutable physical binding generations without dropping existing tables.
         # This is deliberately an additive migration: old delivery IDs and summaries
         # remain in place, and no stored Bot API credentials are touched.
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             dcols = {r["name"] for r in db.execute("PRAGMA table_info(destinations)")}
             if "binding_id" not in dcols:
@@ -190,7 +191,7 @@ class Store:
     def _initialize_interactive(self):
         # Replace T1's table-level message uniqueness with a text-only index.
         # Keep original columns and row order so existing pending reads survive.
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             columns = {r["name"] for r in db.execute("PRAGMA table_info(inbox_events)")}
             if "callback_id" not in columns:
