@@ -17,12 +17,15 @@ MCP tools: `list_destinations`, `telegram_send`,
 `telegram_upsert_summary`, and optional compatibility alias
 `send_telegram` (requires explicit `TELEGRAM_DEFAULT_DESTINATION`).
 Optional inbound text: `telegram_inbox_read` and `telegram_inbox_ack`.
-Inbound capture is disabled until explicit private authorization. See
-[Inbound inbox operations](docs/inbound-inbox.md) for configuration, grants,
-consumer semantics and isolated acceptance.
+Enable Inbound on a private destination in the Manager panel. Agents use
+destination slugs for read/ACK; Core tool grants are the only agent authorization.
+Groups and channels remain outbound-only. See [Inbound inbox operations](docs/inbound-inbox.md)
+for migration, lifecycle, consumer semantics and T3 acceptance.
 
 Interactive delivery: `telegram_send_interactive` sends one message with
-inline buttons, with explicit authorized responders, expiry and response policy.
+inline buttons to an inbound-enabled private destination, with expiry and response policy.
+The responder is derived internally; T1/T2 scope_id and sender_ids parameters
+are intentionally removed from the public contracts in T3.
 Responses use the same inbox with exact event-type/context filters.
 See [T2 interactive messages](docs/interactive-messages.md).
 

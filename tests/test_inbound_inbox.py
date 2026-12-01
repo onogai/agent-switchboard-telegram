@@ -51,11 +51,15 @@ class InboxTests(unittest.TestCase):
         self.key = Fernet.generate_key().decode()
         self.store = Store(self.path, self.key)
         self.store.add_bot("101", "test_bot", "Test", "fake-token")
+        self.store.add_destination("test", "101", "123", "Test", "private")
+        self.store.add_destination("other", "101", "124", "Other", "private")
         self.api = FakeAPI()
         self.receiver = ChatDiscovery(TelegramDelivery(self.store, self.api))
 
-    def grant(self, sender="123", chat="123"):
-        return self.store.grant_inbox("101", chat, sender)["id"]
+    def grant(self, destination="test"):
+        route = self.store.get_destination(destination)
+        self.store.set_inbound(destination, route["binding_id"], True)
+        return destination
 
     def poll(self, *updates):
         self.api.updates = list(updates)
@@ -65,7 +69,6 @@ class InboxTests(unittest.TestCase):
         return self.store.read_inbox(scope)["events"]
 
     def test_opt_in_and_exact_identity(self):
-        self.store.add_destination("test", "101", "123", "Test", "private")
         self.poll(update(1))
         self.assertEqual([], self.store.inbox_admin()["scopes"])
         scope = self.grant()
@@ -86,7 +89,7 @@ class InboxTests(unittest.TestCase):
 
     def test_batch_recovery_restart_and_scoped_ack(self):
         scope = self.grant()
-        other = self.grant("124", "124")
+        other = self.grant("other")
         self.poll(update(1), update(2), update(3, sender=124, chat=124))
         batch = self.store.read_inbox(scope, 1)
         self.assertTrue(batch["more"])
@@ -135,13 +138,17 @@ class InboxTests(unittest.TestCase):
     def test_revocation_invalidates_scope_and_discards_pending(self):
         scope = self.grant()
         self.poll(update(1))
-        self.assertEqual(1, self.store.revoke_inbox(scope)["discarded_pending"])
+        old_id = self.store.inbox_admin()["scopes"][0]["id"]
+        binding = self.store.get_destination(scope)["binding_id"]
+        self.assertEqual(1, self.store.set_inbound(scope, binding, False, True)["discarded_pending"])
         with self.assertRaises(DeliveryError):
             self.events(scope)
         with self.assertRaises(DeliveryError):
             self.store.ack_inbox(scope, ["a" * 32])
         replacement = self.grant()
-        self.assertNotEqual(scope, replacement)
+        self.assertNotEqual(old_id, self.store.inbox_admin()["scopes"][0]["id"])
+        with self.assertRaises(DeliveryError):
+            self.events(old_id)
         self.assertEqual([], self.events(replacement))
         self.poll(update(2))
         self.assertEqual(1, len(self.events(replacement)))
@@ -200,7 +207,6 @@ class InboxTests(unittest.TestCase):
             self.events("a" * 32)
 
     def test_additive_migration_defaults_off(self):
-        self.store.add_destination("test", "101", "123", "Test", "private")
         self.store.save_summary("test", "k", "55", "hash", False)
         delivery, _ = self.store.begin("test", "send", {"text": "hello"}, "key")
         self.poll(update(1))
@@ -242,17 +248,82 @@ class InboxTests(unittest.TestCase):
                     os.environ, {"TELEGRAM_ADMIN_TOKEN": "x" * 48}):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app.app),
                                              base_url="http://test") as client:
-                    url = "/internal/inbox/scopes"
+                    url = "/internal/destinations/test/inbound"
                     headers = {"Authorization": "Bearer " + "x" * 48}
-                    data = {"bot_id": "101", "chat_id": "123", "sender_id": "123"}
-                    self.assertEqual(401, (await client.get(url)).status_code)
-                    self.assertEqual(401, (await client.post(url, json=data)).status_code)
-                    granted = await client.post(url, json=data, headers=headers)
+                    binding = self.store.get_destination("test")["binding_id"]
+                    data = {"expected_binding_id": binding, "enabled": True}
+                    self.assertEqual(401, (await client.put(url, json=data)).status_code)
+                    self.assertEqual(400, (await client.put(url, headers=headers,
+                        json={**data, "expected_binding_id": "stale"})).status_code)
+                    granted = await client.put(url, json=data, headers=headers)
                     self.assertEqual(200, granted.status_code, granted.text)
-                    scope = granted.json()["id"]
-                    self.assertEqual(scope, (await client.get(url, headers=headers)).json()["scopes"][0]["id"])
-                    revoke = url + "/" + scope + "/revoke"
-                    self.assertEqual(401, (await client.post(revoke, json={"confirm": True})).status_code)
-                    self.assertEqual(400, (await client.post(revoke, headers=headers, json={})).status_code)
-                    self.assertTrue((await client.post(revoke, headers=headers, json={"confirm": True})).json()["revoked"])
+                    self.assertTrue(granted.json()["inbound_enabled"])
+                    scope_id = self.store.inbox_admin()["scopes"][0]["id"]
+                    self.assertNotIn(scope_id, granted.text)
+                    self.assertEqual(405, (await client.post("/internal/inbox/scopes",
+                        headers=headers, json={"bot_id":"101","chat_id":"123","sender_id":"123"})).status_code)
+                    listed = await app.list_destinations()
+                    self.assertEqual({"other":False,"test":True},
+                        {d["slug"]:d["inbound_enabled"] for d in listed["destinations"]})
+                    self.poll(update(1))
+                    impact = await client.get("/internal/destinations/test/impact", headers=headers)
+                    self.assertEqual(1, impact.json()["inbound_pending"])
+                    off = {**data, "enabled": False}
+                    self.assertEqual(400, (await client.put(url, headers=headers, json=off)).status_code)
+                    result = await client.put(url, headers=headers, json={**off, "confirm": True})
+                    self.assertEqual(200, result.status_code)
+                    self.assertEqual(1, result.json()["discarded_pending"])
+                    self.assertFalse(result.json()["inbound_enabled"])
         asyncio.run(exercise())
+
+    def test_rebind_delete_recreate_does_not_inherit_inbound(self):
+        destination = self.grant()
+        self.poll(update(1))
+        old = self.store.get_destination(destination)
+        event_id = self.events(destination)[0]["id"]
+        self.store.record_discovery_update("101", 2, {"chat_id":"125", "chat_type":"private",
+            "title":"New", "source":"command", "present":True})
+        moved = self.store.rebind_destination(destination, old["binding_id"], "101", "125",
+                                                "private", "New")
+        self.assertEqual(1, moved["discarded_pending"])
+        self.assertFalse(moved["inbound_enabled"])
+        with self.assertRaises(DeliveryError):
+            self.events(destination)
+        with self.assertRaises(DeliveryError):
+            self.store.set_inbound(destination, old["binding_id"], True)
+        self.grant()
+        self.assertEqual([], self.events(destination))
+        self.assertEqual([event_id], self.store.ack_inbox(destination, [event_id])["not_pending"])
+        self.poll(update(3), update(4, sender=125, chat=125))
+        self.assertEqual([4], [e["update_id"] for e in self.events(destination)])
+        self.assertEqual(1, self.store.delete_destination(destination, moved["binding_id"])["discarded_pending"])
+        self.store.add_destination(destination, "101", "123", "Original", "private")
+        self.assertFalse(self.store.get_destination(destination)["inbound_enabled"])
+        self.grant()
+        self.assertEqual([], self.events(destination))
+        self.assertEqual([event_id], self.store.ack_inbox(destination, [event_id])["not_pending"])
+
+    def test_disabled_destination_suspends_inbound_and_read_ack(self):
+        destination = self.grant()
+        self.poll(update(1))
+        event = self.events(destination)[0]
+        self.store.set_destination(destination, False)
+        self.assertTrue(self.store.get_destination(destination)["inbound_enabled"])
+        with self.assertRaises(DeliveryError):
+            self.events(destination)
+        with self.assertRaises(DeliveryError):
+            self.store.ack_inbox(destination, [event["id"]])
+        self.poll(update(2))
+        self.store.set_destination(destination, True)
+        self.assertEqual([event], self.events(destination))
+
+    def test_groups_and_channels_remain_outbound_only(self):
+        for kind, chat in (("group", "-10"), ("supergroup", "-20"), ("channel", "-30")):
+            route = self.store.add_destination(kind, "101", chat, kind, kind)
+            self.assertFalse(route["inbound_enabled"])
+            with self.assertRaises(DeliveryError):
+                self.store.set_inbound(kind, route["binding_id"], True)
+            with self.assertRaises(DeliveryError):
+                self.store.read_inbox(kind)
+            with self.assertRaises(DeliveryError):
+                self.store.ack_inbox(kind, ["a"*32])

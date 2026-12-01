@@ -95,7 +95,8 @@ async def poll_discovery_loop():
 async def list_destinations() -> dict:
     """List enabled Telegram destinations preapproved in the private Admin."""
     return {"destinations": [
-        {"slug": d["slug"], "label": d["label"], "chat_type": d["chat_type"]}
+        {"slug": d["slug"], "label": d["label"], "chat_type": d["chat_type"],
+         "inbound_enabled": d["inbound_enabled"]}
         for d in await asyncio.to_thread(delivery_service().store.destinations, True)
     ]}
 
@@ -134,13 +135,13 @@ async def send_telegram(message: str) -> str:
 
 async def telegram_send_interactive(destination: str, text: str, event_type: str,
                                     context: str, choices: list[dict[str, str]],
-                                    sender_ids: list[str], idempotency_key: str,
+                                    idempotency_key: str,
                                     policy: str = "once", expires_in_seconds: int = 3600,
                                     parse_mode: str | None = None) -> dict:
-    """Send one message with choices for explicitly authorized responders; no business action."""
+    """Send one message with choices to an inbound-enabled private destination; no business action."""
     try:
         delivery = await asyncio.to_thread(delivery_service().send_interactive,
-            destination, text, event_type, context, choices, sender_ids, idempotency_key,
+            destination, text, event_type, context, choices, idempotency_key,
             policy, expires_in_seconds, parse_mode)
     except sqlite3.Error:
         raise DeliveryError("Interactive delivery storage unavailable; do not blindly resend") from None
@@ -148,12 +149,12 @@ async def telegram_send_interactive(destination: str, text: str, event_type: str
             if k not in {"bot_id", "chat_id", "logical_idempotency_key"}}
 
 
-async def telegram_inbox_read(scope_id: str, limit: int = 5, event_type: str = "text",
+async def telegram_inbox_read(destination: str, limit: int = 5, event_type: str = "text",
                               context: str | None = None) -> dict:
-    """Read pending events of one exact type/scope (optional context); never acknowledges."""
+    """Read pending events for one inbound-enabled private destination and exact type/context; never acknowledges."""
     try:
         result = await asyncio.to_thread(delivery_service().store.read_inbox,
-                                         scope_id, limit, event_type, context)
+                                         destination, limit, event_type, context)
     except sqlite3.Error:
         raise DeliveryError("Inbox storage unavailable") from None
     bot_id = result.pop("bot_id")
@@ -167,10 +168,10 @@ async def telegram_inbox_read(scope_id: str, limit: int = 5, event_type: str = "
             "receiver": state, **result}
 
 
-async def telegram_inbox_ack(scope_id: str, event_ids: list[str]) -> dict:
-    """Settle successfully handled events only within the granted scope; retry is safe."""
+async def telegram_inbox_ack(destination: str, event_ids: list[str]) -> dict:
+    """Settle successfully handled events only within the current inbound destination; retry is safe."""
     try:
-        return await asyncio.to_thread(delivery_service().store.ack_inbox, scope_id, event_ids)
+        return await asyncio.to_thread(delivery_service().store.ack_inbox, destination, event_ids)
     except sqlite3.Error:
         raise DeliveryError("Inbox storage unavailable") from None
 
@@ -296,14 +297,6 @@ async def inbox_scopes(request):
     return await asyncio.to_thread(delivery_service().store.inbox_admin)
 
 
-async def grant_inbox(request):
-    data = await body(request)
-    if set(data) != {"bot_id", "chat_id", "sender_id"}:
-        raise DeliveryError("bot_id, chat_id and sender_id required")
-    return await asyncio.to_thread(delivery_service().store.grant_inbox,
-                                   data["bot_id"], data["chat_id"], data["sender_id"])
-
-
 async def revoke_inbox(request):
     data = await body(request)
     if set(data) != {"confirm"} or data["confirm"] is not True:
@@ -345,6 +338,15 @@ async def rebind_destination(request):
         delivery_service().rebind_destination,
         request.path_params["slug"], data["expected_binding_id"],
         data["bot_id"], data["chat_id"], data["label"])
+
+
+async def toggle_inbound(request):
+    data = await body(request)
+    if not {"expected_binding_id", "enabled"} <= set(data) or set(data) - {"expected_binding_id", "enabled", "confirm"}:
+        raise DeliveryError("expected_binding_id and enabled required")
+    return await asyncio.to_thread(delivery_service().store.set_inbound,
+        request.path_params["slug"], data["expected_binding_id"], data["enabled"],
+        data.get("confirm", False))
 
 
 async def toggle_destination(request):
@@ -407,12 +409,12 @@ management_routes = [
     Route("/internal/discovered/{bot_id}/{chat_id}", management(ignore_discovered), methods=["PUT"]),
     Route("/internal/discovered/{bot_id}/{chat_id}/approve", management(approve_discovered), methods=["POST"]),
     Route("/internal/inbox/scopes", management(inbox_scopes)),
-    Route("/internal/inbox/scopes", management(grant_inbox), methods=["POST"]),
     Route("/internal/inbox/scopes/{scope_id}/revoke", management(revoke_inbox), methods=["POST"]),
     Route("/internal/destinations", management(destinations)),
     Route("/internal/destinations", management(add_destination), methods=["POST"]),
     Route("/internal/destinations/{slug}", management(toggle_destination), methods=["PUT"]),
     Route("/internal/destinations/{slug}/impact", management(destination_impact)),
+    Route("/internal/destinations/{slug}/inbound", management(toggle_inbound), methods=["PUT"]),
     Route("/internal/destinations/{slug}/delete", management(delete_destination), methods=["POST"]),
     Route("/internal/destinations/{slug}/rebind", management(rebind_destination), methods=["POST"]),
     Route("/internal/test-send", management(test_send), methods=["POST"]),

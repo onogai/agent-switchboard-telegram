@@ -41,18 +41,21 @@ verification and rollback procedure see [MIGRATION.md](MIGRATION.md).
 ## Runtime behavior
 
 The HTTP MCP exports `list_destinations`, `telegram_send`,
-`telegram_upsert_summary` and `send_telegram`. The last tool is a
+`telegram_upsert_summary`, `telegram_inbox_read`, `telegram_inbox_ack`,
+`telegram_send_interactive` and `send_telegram`. The last tool is a
 compatibility shim using `TELEGRAM_DEFAULT_DESTINATION` and should not be
 mistaken for the removed legacy Gateway source. The modern production
 source is `telegramhub`; grants and stable names are stored in Gateway.
 
 The single receiver polls Telegram getUpdates for discovery when no conflicting
 webhook exists. It records chat identity and presence, plus ordinary text only
-for explicitly granted bot/chat/sender identities. Inbox insertion and offset
+for inbound-enabled private destinations, bound to the current bot/chat/user
+and destination binding. Core grants authorize agent access; scope IDs remain
+internal authorization generations. Inbox insertion and offset
 advancement share a SQLite transaction. See [Inbound inbox](docs/inbound-inbox.md)
 for the new independently grantable MCP read/ack tools, backpressure and private
 administration. Management supports discovered-chat review, ignoring, approving,
-destination impact reports, guarded rebind/delete and bot toggles.
+destination impact reports, guarded rebind/delete, Inbound and bot toggles.
 
 `telegram_send` accepts an optional idempotency key. Delivery outcomes can
 be accepted, failed, unknown or partial; a timeout after a Telegram API
@@ -100,9 +103,9 @@ up/down or `--remove-orphans` on the live stack. The historical
 
 1. Record the currently running Telegram container ID, image digest,
    configuration and private networks, as well as its Docker Compose owner.
-2. Verify whether the new image has the same `/mcp/`, `/internal/*`,
-   health and tool contracts as the running service; use isolated tests and
-   never probe by sending a live message.
+2. Verify the new image's `/mcp/`, `/internal/*`, health and tool contracts;
+   refresh Core tool schemas for the intentional T3 argument change. Use
+   isolated automated tests before any explicitly approved live acceptance.
 3. Check SQLite migration with the offline preflight below. It uses SQLite's
    online backup API to create a consistent **temporary copy**, validates the
    encryption key, applies current schema migrations only to the copy, and
