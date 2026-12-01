@@ -53,14 +53,13 @@ class InboxTests(unittest.TestCase):
         self.store.add_bot("101", "test_bot", "Test", "fake-token")
         self.api = FakeAPI()
         self.receiver = ChatDiscovery(TelegramDelivery(self.store, self.api))
-        self.bot = self.store.list_bots()[0]
 
     def grant(self, sender="123", chat="123"):
         return self.store.grant_inbox("101", chat, sender)["id"]
 
     def poll(self, *updates):
         self.api.updates = list(updates)
-        self.receiver.poll_bot(self.bot)
+        self.receiver.poll_once()
 
     def events(self, scope):
         return self.store.read_inbox(scope)["events"]
@@ -104,16 +103,38 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(1, len(self.events(scope)))
         self.assertEqual(4, self.api.offsets[-1])
 
-    def test_revocation_and_bot_disable(self):
+    def test_bot_disable_suspends_polling_and_resumes_retained_backlog(self):
         scope = self.grant()
         self.poll(update(1))
+        first = self.events(scope)[0]
         self.store.set_bot("101", False)
         with self.assertRaises(DeliveryError):
             self.events(scope)
         with self.assertRaises(DeliveryError):
-            self.store.ack_inbox(scope, ["a" * 32])
-        self.poll(update(2))
+            self.store.ack_inbox(scope, [first["id"]])
+
+        # The normal loop skips disabled bots. Telegram retains the batch
+        # until the receiver requests a higher offset.
+        self.poll(update(2), update(3, sender=124))
+        self.receiver.poll_once()
+        self.assertEqual([None], self.api.offsets)
+        self.assertEqual(2, self.store.discovery_offset("101"))
+        self.assertEqual(1, self.store.inbox_admin()["scopes"][0]["pending"])
+
         self.store.set_bot("101", True)
+        self.receiver.poll_once()
+        self.assertEqual([None, 2], self.api.offsets)
+        rows = self.events(scope)
+        self.assertEqual([1, 2], [row["update_id"] for row in rows])
+        self.assertEqual(first["id"], rows[0]["id"])
+        self.assertEqual(4, self.store.discovery_offset("101"))
+        self.receiver.poll_once()  # replay the retained response
+        self.assertEqual(rows, self.events(scope))
+        self.assertEqual([None, 2, 4], self.api.offsets)
+
+    def test_revocation_invalidates_scope_and_discards_pending(self):
+        scope = self.grant()
+        self.poll(update(1))
         self.assertEqual(1, self.store.revoke_inbox(scope)["discarded_pending"])
         with self.assertRaises(DeliveryError):
             self.events(scope)
@@ -122,7 +143,7 @@ class InboxTests(unittest.TestCase):
         replacement = self.grant()
         self.assertNotEqual(scope, replacement)
         self.assertEqual([], self.events(replacement))
-        self.poll(update(3))
+        self.poll(update(2))
         self.assertEqual(1, len(self.events(replacement)))
 
     def test_atomic_offset_rollback_and_retry(self):

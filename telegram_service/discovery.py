@@ -135,5 +135,7 @@ class ChatDiscovery:
             return 0
 
     def poll_once(self) -> int:
+        # Disable is suspension: leave Telegram's retained backlog unsettled
+        # until polling resumes. The store separately enforces current grants.
         return sum(self.poll_bot(bot) for bot in self.service.store.list_bots()
                    if bot["enabled"])

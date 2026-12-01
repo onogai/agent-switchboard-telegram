@@ -22,8 +22,17 @@ No UI panel is added in T1; the API is the operator interface.
 - POST /internal/inbox/scopes/{id}/revoke with {"confirm":true} deletes that
   grant and its pending events atomically; the response reports discarded
   pending count. Regrant generates a different scope capability.
-  Disable a bot to suspend capture and reads/ACK for all its grants; enabling
-  it resumes those existing grants. Revoke instead for permanent removal.
+  Disable a bot for a temporary suspension, not revocation. The normal
+  receiver loop stops polling it, and reads/ACK are rejected while disabled.
+  Stored pending events and grants are preserved. On re-enable, the receiver
+  resumes from its saved offset: messages sent during the disabled interval
+  can be captured if Telegram still retains them and the sender/chat grant
+  authorizes them. There is no disabled-period timestamp exclusion. Telegram
+  retains updates for at most 24 hours, so backlog recovery is not guaranteed.
+  A poll already in flight when disabled can still settle an update without
+  capturing it (the storage transaction checks current bot authorization).
+  Revoke a scope instead of disabling the bot when permanently withdrawing
+  permission; regrant creates a new capability and grant-time cutoff.
 
 The returned random scope ID is a bearer capability (private operator data),
 not a public label. Give it only to the intended trusted consumer; do not
@@ -73,8 +82,40 @@ reads can return the same pending events (no lease or reservation). Concurrent
 ACKs are serialized; only one deletes each event. Consumers needing exactly-once
 external side effects must make their handling idempotent using the event ID.
 A crashed consumer can read the same event after restart; there is no attempt
-fence or automatic execution. A future distinct event_type can carry callback
-context without changing the scope/read/ack protocol.
+fence or automatic execution.
+
+## Review decisions and T2 compatibility
+
+R1: disabling is a temporary suspension, including the retained-backlog
+semantics described above. The existing runtime already follows this policy;
+a regression test now uses the normal poll_once path, verifies no polling or
+offset movement while disabled, and checks authorized backlog recovery,
+unauthorized exclusion, stable pending IDs and duplicate replay on re-enable.
+
+R2 (deferred to T2): the current UNIQUE(bot_id,chat_id,message_id) constraint
+is specifically for T1 text. Before storing callbacks, migrate the inbox
+table transactionally to replace this constraint with text-specific
+uniqueness (a partial unique index on bot_id, chat_id, message_id for
+event_type='text'). Callback events must have their own transport identity
+(e.g. uniqueness by bot_id and Telegram callback_query.id), separate from
+the original message_id, which remains context and may repeat. Preserve
+existing event IDs, scopes, pending content and polling offsets during the
+migration; keep atomic persistence/offset advancement and verify text
+deduplication, callback replay deduplication and multiple callbacks for
+one original message. No callback fields or schema changes in T1.
+
+R3 (deferred to T2): extend the read tool with optional exact filters for
+event type and, where necessary to separate callback workflows sharing a
+scope, a stable operator-defined opaque context/routing discriminator.
+Existing calls without a filter should continue to read ordinary text,
+not unexpectedly consume new callback types. Apply filters inside the
+authorized scope before ordering, LIMIT and calculation of more; an empty
+filtered result must remain distinguishable from receiver/storage failure.
+ACK continues to address explicit event IDs within the authorized scope.
+Filters partition work, not authority; they do not replace scope
+authorization or Core grants. T2 must test independent readers for text,
+shopping feedback and approvals without introducing multi-subscriber
+semantics. No filter API or callback/business logic is added in T1.
 
 ## Durability and capacity
 
@@ -115,7 +156,10 @@ to external side effects; no cross-system exactly-once guarantee.
    chat and send /register again; neither is a pending text event.
 4. Read twice without ACK, restart the isolated service, read again and verify
    same event ID. ACK once and repeat; subsequent read is empty/ok. Disable
-   the bot or close the gate and verify the appropriate error/status. Revoke
+   the bot, send authorized and unauthorized messages while it is disabled,
+   and verify reads/ACK fail. Re-enable within Telegram retention and verify
+   the retained authorized message is delivered once, not the unauthorized
+   one. Close the gate and verify receiver status reports disabled. Revoke
    the grant and verify old scope cannot read or ACK; regrant creates new ID.
 5. Remove isolated resources. Do not use the production bot, live database,
    or deploy/merge the feature branch.
