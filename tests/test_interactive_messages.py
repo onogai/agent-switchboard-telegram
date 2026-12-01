@@ -25,6 +25,9 @@ class FakeAPI:
         self.offsets = []
         self.send_failure = None
         self.answer_failure = None
+        self.edits = []
+        self.edit_failures = {}
+        self.edit_hook = None
 
     def call(self, token, method, payload=None):
         if method == "sendMessage":
@@ -42,6 +45,13 @@ class FakeAPI:
             self.answers.append(payload)
             if self.answer_failure:
                 raise self.answer_failure
+            return True
+        if method in ("editMessageText", "editMessageReplyMarkup"):
+            self.edits.append((method, payload))
+            if self.edit_hook:
+                self.edit_hook(method, payload)
+            if method in self.edit_failures:
+                raise self.edit_failures[method]
             return True
         raise AssertionError(method)
 
@@ -73,10 +83,13 @@ class InteractiveTests(unittest.TestCase):
         return self.service.send_interactive(**{**args, **overrides})
 
     def callback(self, update_id, message_id=1, sender=123, choice=0, **overrides):
-        data = self.api.messages[message_id-1]["reply_markup"]["inline_keyboard"][choice][0]["callback_data"]
+        sent = self.api.messages[message_id-1]
+        buttons = [b for row in sent["reply_markup"]["inline_keyboard"] for b in row]
+        data = buttons[choice]["callback_data"]
         query = {"id": f"q{update_id}", "from": {"id": sender, "is_bot": False},
                  "data": data, "message": {"message_id": message_id,
-                 "date": int(time.time()), "chat": {"id": int(self.api.messages[message_id-1]["chat_id"]), "type": "private"}}}
+                 "date": int(time.time()), "chat": {"id": int(sent["chat_id"]), "type": "private"},
+                 **({"text": sent["text"]} if "parse_mode" not in sent else {})}}
         return {"update_id": update_id, "callback_query": {**query, **overrides}}
 
     def poll(self, *updates):
@@ -163,6 +176,7 @@ class InteractiveTests(unittest.TestCase):
         self.poll(self.callback(9, message_id=2))
         self.assertEqual([], self.read())
         self.assertEqual([], self.read(self.other))
+        self.assertEqual([], self.api.edits)
 
     def test_expiry_cleanup_keeps_pending_and_rejects_late_click(self):
         self.send(policy="per_sender", expires_in_seconds=60)
@@ -174,6 +188,7 @@ class InteractiveTests(unittest.TestCase):
         self.poll(self.callback(2, message_id=2))
         self.assertEqual([], self.read(self.other))
         self.assertEqual([event], self.read())
+        self.assertEqual(1, len(self.api.edits))
         with self.store.connect() as db:
             self.assertEqual(0, db.execute("SELECT COUNT(*) FROM interactive_requests").fetchone()[0])
             self.assertEqual(0, db.execute("SELECT COUNT(*) FROM interactive_responses").fetchone()[0])
@@ -200,6 +215,7 @@ class InteractiveTests(unittest.TestCase):
         self.assertEqual([], self.read())
         self.assertEqual("unknown", self.send("crash")["status"])
         self.assertEqual(3, len(self.api.messages))
+        self.assertEqual([], self.api.edits)
 
     def test_atomic_callback_offset_and_ack_failure(self):
         self.send()
@@ -213,6 +229,7 @@ class InteractiveTests(unittest.TestCase):
         self.assertEqual(2, self.store.discovery_offset("101"))
         self.assertEqual([], self.read())
         self.assertEqual([], self.api.answers)
+        self.assertEqual([], self.api.edits)
         with self.store.connect() as db:
             self.assertEqual(0, db.execute("SELECT COUNT(*) FROM interactive_responses").fetchone()[0])
             db.execute("DROP TRIGGER fail_offset")
@@ -220,8 +237,10 @@ class InteractiveTests(unittest.TestCase):
         self.poll(callback)
         self.assertEqual(3, self.store.discovery_offset("101"))
         event = self.read()[0]
+        self.assertEqual(1, len(self.api.edits))
         self.poll(callback)
         self.assertEqual([event], self.read())
+        self.assertEqual(1, len(self.api.edits))
 
     def test_backpressure_and_concurrent_clicks(self):
         self.send()
@@ -230,13 +249,15 @@ class InteractiveTests(unittest.TestCase):
             self.assertEqual("inbox_full", self.receiver.states["101"]["state"])
             self.assertIsNone(self.store.discovery_offset("101"))
             self.assertEqual([], self.api.answers)
+            self.assertEqual([], self.api.edits)
         one = parse_callback_update(self.callback(1))
         two = parse_callback_update(self.callback(2, choice=1))
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(self.store.record_callback_update, "101", i, event)
                        for i, event in ((1, one), (2, two))]
             outcomes = [f.result() for f in futures]
-        self.assertEqual(1, outcomes.count("accepted"))
+        self.assertEqual(1, sum(status == "accepted" for status, _ in outcomes))
+        self.assertEqual(1, sum(receipt is not None for _, receipt in outcomes))
         self.assertEqual(1, len(self.read()) + len(self.read(self.other)))
 
     def test_validation_and_no_implicit_grant(self):
@@ -345,3 +366,117 @@ class InteractiveTests(unittest.TestCase):
         self.store.revoke_inbox("a"*32)
         self.store.set_inbound(self.scope, self.store.get_destination(self.scope)["binding_id"], True)
         self.assertEqual([], self.read())
+
+    def test_button_styles_rows_and_idempotency(self):
+        original = self.send("legacy")
+        self.assertEqual(original, self.send("legacy", row_layout=[1, 1]))
+        keyboard = self.api.messages[0]["reply_markup"]["inline_keyboard"]
+        self.assertEqual([1, 1], [len(r) for r in keyboard])
+        self.assertTrue(all("style" not in b for r in keyboard for b in r))
+        choices = [{"id": "yes", "label": "Approve", "style": "success"},
+                   {"id": "no", "label": "Reject", "style": "danger"},
+                   {"id": "more", "label": "More", "style": "primary"},
+                   {"id": "skip", "label": "Skip"}]
+        result = self.send("styled", choices=choices, row_layout=[2, 1, 1])
+        self.assertEqual(result, self.send("styled", choices=choices, row_layout=[2, 1, 1]))
+        keyboard = self.api.messages[1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual([2, 1, 1], [len(r) for r in keyboard])
+        self.assertEqual(["success", "danger", "primary", None],
+                         [b.get("style") for r in keyboard for b in r])
+        self.assertTrue(all(len(b["callback_data"].encode()) <= 64 for r in keyboard for b in r))
+        with self.assertRaises(DeliveryError):
+            self.send("styled", choices=choices, row_layout=[1, 3])
+        with self.assertRaises(DeliveryError):
+            self.send("styled", choices=[{**choices[0], "style": "primary"}, *choices[1:]],
+                      row_layout=[2, 1, 1])
+        self.assertEqual(2, len(self.api.messages))
+
+    def test_invalid_style_and_layout_rejected_before_send(self):
+        for style in ("red", "", None, 1, ["success"]):
+            with self.assertRaises(DeliveryError):
+                self.send(choices=[{"id": "yes", "label": "Yes", "style": style},
+                                   {"id": "no", "label": "No"}])
+        for layout in ([], [0, 2], [True, 1], [1], [3], [1, 1, 1], "2"):
+            with self.assertRaises(DeliveryError):
+                self.send(row_layout=layout)
+        self.assertEqual([], self.api.messages)
+        self.assertEqual([], self.store.recent())
+
+    def test_completion_preserves_rendered_html_and_commits_before_edit(self):
+        label = '<Yes> & "quoted" 😀'
+        self.send(text="<b>😀 Choose</b> &amp; <i>review</i>", parse_mode="HTML",
+                  choices=[{"id": "yes", "label": label}, {"id": "no", "label": "No"}])
+        cb = self.callback(1)
+        original = "😀 Choose & review"
+        entities = [{"type": "bold", "offset": 0, "length": 9},
+                    {"type": "italic", "offset": 12, "length": 6}]
+        cb["callback_query"]["message"].update(text=original, entities=entities)
+        checks = []
+        def observe(method, payload):
+            # A separate SQLite connection can already read the accepted event,
+            # ledger and offset, and Telegram callback ACK has been attempted.
+            restored = Store(self.path, self.key)
+            event = restored.read_inbox(self.scope, event_type="approval")["events"][0]
+            with restored.connect() as db:
+                ledger = db.execute("SELECT COUNT(*) FROM interactive_responses").fetchone()[0]
+            checks.append((event, restored.discovery_offset("101"), ledger, len(self.api.answers)))
+        self.api.edit_hook = observe
+        self.poll(cb)
+        event = self.read()[0]
+        self.assertEqual([(event, 2, 1, 1)], checks)
+        stamp = event["received_at"][:19].replace("T", " ") + " UTC"
+        self.assertEqual([("editMessageText", {"chat_id": "123", "message_id": 1,
+            "reply_markup": {"inline_keyboard": []}, "text": original + "\n\nResponse: " + label + "\n" + stamp,
+            "entities": entities})], self.api.edits)
+        self.store.ack_inbox(self.scope, [event["id"]])
+        self.poll(cb, self.callback(2, choice=1))
+        self.assertEqual(1, len(self.api.edits))
+        self.assertEqual([], self.read())
+
+    def test_full_message_and_missing_text_remove_keyboard_without_truncation(self):
+        self.send(text="😀" * 2048)
+        self.send("missing")
+        cb = self.callback(2, message_id=2)
+        cb["callback_query"]["message"].pop("text")
+        self.poll(self.callback(1), cb)
+        self.assertEqual([("editMessageReplyMarkup", {"chat_id": "123", "message_id": n,
+                          "reply_markup": {"inline_keyboard": []}}) for n in (1, 2)], self.api.edits)
+        self.assertEqual(2, len(self.read()))
+        self.assertEqual("polling", self.receiver.states["101"]["state"])
+
+    def test_edit_failure_isolated_from_ack_and_duplicate_protection(self):
+        self.send()
+        self.api.edit_failures = {
+            "editMessageText": BotApiError("telegram_outcome_unknown", uncertain=True),
+            "editMessageReplyMarkup": RuntimeError("private diagnostic")}
+        self.send("second")
+        with self.assertLogs("telegram_service.service", level="WARNING") as logs:
+            self.poll(self.callback(1), self.callback(2, message_id=2))
+        self.assertNotIn("private diagnostic", str(logs.output))
+        self.assertEqual(["editMessageText", "editMessageReplyMarkup"] * 2,
+                         [method for method, _ in self.api.edits])
+        self.assertEqual(2, len(self.api.answers))
+        self.assertEqual("polling", self.receiver.states["101"]["state"])
+        self.assertEqual(3, self.store.discovery_offset("101"))
+        events = self.read()
+        self.assertEqual(2, len(events))
+        self.store.ack_inbox(self.scope, [e["id"] for e in events])
+        self.poll(self.callback(3), self.callback(4, message_id=2))
+        self.assertEqual([], self.read())
+        self.assertEqual(4, len(self.api.edits))
+
+    def test_plain_text_completion_and_mcp_layout(self):
+        with patch.object(app, "_service", self.service):
+            result = asyncio.run(app.telegram_send_interactive(
+                self.scope, "Literal <b> & text", "approval", "proposal:42",
+                [{"id": "yes", "label": "Yes", "style": "success"},
+                 {"id": "no", "label": "No", "style": "danger"}],
+                "mcp-styled", row_layout=[2]))
+        self.assertEqual("accepted", result["status"])
+        self.assertEqual(2, len(self.api.messages[0]["reply_markup"]["inline_keyboard"][0]))
+        self.poll(self.callback(1, choice=1))
+        method, payload = self.api.edits[0]
+        self.assertEqual("editMessageText", method)
+        self.assertTrue(payload["text"].startswith("Literal <b> & text\n\nResponse: No\n"))
+        self.assertEqual([], payload["entities"])
+        self.assertNotIn("parse_mode", payload)

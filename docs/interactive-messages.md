@@ -12,7 +12,11 @@ Example arguments:
   "text": "Approve proposal 42?",
   "event_type": "approval",
   "context": "proposal:42",
-  "choices": [{"id":"yes","label":"Approve"},{"id":"no","label":"Reject"}],
+  "choices": [
+    {"id":"yes","label":"Approve","style":"success"},
+    {"id":"no","label":"Reject","style":"danger"}
+  ],
+  "row_layout": [2],
   "idempotency_key": "proposal:42:prompt",
   "policy": "once",
   "expires_in_seconds": 3600
@@ -22,7 +26,15 @@ Example arguments:
 - Destination must be an existing enabled, inbound-enabled private chat.
   Groups and channels are outbound-only in T3.
 - Text/optional parse_mode="HTML" follows existing formatting rules, but must
-  fit one Telegram message. Choices are displayed one per row.
+  fit one Telegram message. Choices default to one per row.
+- Optional choice style: success (green), danger (red) or primary (blue).
+  Omit style for the native client default. Appearance depends on Telegram
+  client support. See the [Bot API InlineKeyboardButton](https://core.telegram.org/bots/api#inlinekeyboardbutton).
+- Optional row_layout is a list of positive integer row sizes summing exactly
+  to the number of choices. For example, [2,1] displays the first two choices
+  side by side and the third below; order is unchanged. Omit for legacy layout.
+  Styles and non-default layout participate in idempotency fingerprinting;
+  explicitly specifying the legacy all-ones layout is equivalent to omission.
 - Event type: 1–64 characters, lowercase letter first, then lowercase letters,
   digits, underscore, dot or hyphen. "text" is reserved for T1.
 - Context: opaque string, 1–1024 characters; do not include secrets.
@@ -105,7 +117,9 @@ reopen a decision after ACK. On rollback, offset and ledger remain unchanged.
 
 Telegram answerCallbackQuery is best effort after durable settlement; it
 closes the button spinner and reports recorded or unavailable/already recorded.
-Failure to answer does not undo accepted work. A full inbox stops the batch
+Failure to answer does not undo accepted work. After this ACK attempt, a
+newly accepted response triggers best-effort editing of the original message.
+A full inbox stops the batch
 without advancing offset or answering that callback; retry is subject to
 Telegram retention and request expiry. The user may see a spinner timeout.
 Expiry during downtime/backpressure can prevent acceptance; it does not
@@ -128,12 +142,44 @@ inbound-off. Requests for old bindings or detached group grants remain inert.
 Buttons are not edited or removed on expiry/rebind; invalid clicks are rejected
 server-side. See [inbound migration and lifecycle](inbound-inbox.md#migration-and-lifecycle).
 
+## Interactive message completion UX
+
+After the callback transaction commits, only a newly accepted response
+produces a completion edit. The edit targets the validated original bot/chat
+and message, with an empty inline keyboard. It appends:
+
+    Response: Approve
+    2026-12-01 17:30:00 UTC
+
+The label is obtained from the stored choice, not from callback-supplied text.
+The timestamp is the persisted received_at (acceptance time, UTC to seconds),
+not an invented Telegram click time. Original text and formatting are preserved
+using Telegram's rendered message text and UTF-16 entities, including HTML
+formatting, with no parse_mode or HTML interpolation. The appended label is
+literal text. Existing link preview options are retained when supplied.
+
+The original message is never truncated: if text/entities are unavailable,
+the combined text exceeds 4096 UTF-16 units, or the text edit fails, the addon
+attempts keyboard removal alone with editMessageReplyMarkup. This preserves the
+original content and the existing send length contract, including already sent
+messages. If both attempts fail, the old buttons may remain visible, but are
+inert: repeated clicks cannot create another decision. No retry queue, extra
+message or schema migration is introduced. A process crash after durable
+acceptance and before editing may likewise leave stale buttons. This UX is
+best effort, not a transactional delivery guarantee. Editing failures log
+only generic diagnostics, never message content or credentials, and cannot
+undo the inbox event, ledger, offset or callback ACK. No editing is attempted
+on unauthorized, expired, duplicate, failed or uncommitted responses.
+
 ## T3 acceptance
 
 Follow the [operator-assisted existing-instance acceptance](inbound-inbox.md#t3-acceptance-on-the-existing-instance-operator-assisted).
 After explicit approval, send the example above to the designated private
 destination using its slug only. Click Approve and verify the original context,
-choice, request ID and binding through the approval filter. Check text-only
+choice, request ID and binding through the approval filter. Verify the colored
+buttons share a row and disappear after the accepted response, with the
+original content/formatting and choice label plus UTC acceptance timestamp
+visible. Check text-only
 reads and wrong context, repeat clicks before/after ACK and restart. Send a
 shopping.feedback request to the same private destination and verify the
 independent filter. Verify expiry and revoke/regrant reject old choices.

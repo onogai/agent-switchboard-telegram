@@ -137,12 +137,13 @@ async def telegram_send_interactive(destination: str, text: str, event_type: str
                                     context: str, choices: list[dict[str, str]],
                                     idempotency_key: str,
                                     policy: str = "once", expires_in_seconds: int = 3600,
-                                    parse_mode: str | None = None) -> dict:
-    """Send one message with choices to an inbound-enabled private destination; no business action."""
+                                    parse_mode: str | None = None,
+                                    row_layout: list[int] | None = None) -> dict:
+    """Send choices with optional style and row sizes to an inbound-enabled private destination; no business action."""
     try:
         delivery = await asyncio.to_thread(delivery_service().send_interactive,
             destination, text, event_type, context, choices, idempotency_key,
-            policy, expires_in_seconds, parse_mode)
+            policy, expires_in_seconds, parse_mode, row_layout)
     except sqlite3.Error:
         raise DeliveryError("Interactive delivery storage unavailable; do not blindly resend") from None
     return {k: v for k, v in delivery.items()
