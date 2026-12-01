@@ -24,6 +24,8 @@ for migration, lifecycle, consumer semantics and T3 acceptance.
 
 Interactive delivery: `telegram_send_interactive` sends one message with
 inline buttons to an inbound-enabled private destination, with expiry and response policy.
+Optional native button styles and row layout control appearance. After durable
+acceptance the addon attempts to remove the buttons and append a response footer.
 The responder is derived internally; T1/T2 scope_id and sender_ids parameters
 are intentionally removed from the public contracts in T3.
 Responses use the same inbox with exact event-type/context filters.

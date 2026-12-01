@@ -571,27 +571,27 @@ class Store:
     def record_discovery_update(self, bot_id: str, update_id: int, chat: dict | None,
                                 inbound: dict | None = None) -> bool:
         """Commit inbox/discovery and offset together; False means backpressure."""
-        return self._record_update(bot_id, update_id, chat, inbound, None) != "full"
+        return self._record_update(bot_id, update_id, chat, inbound, None)[0] != "full"
 
-    def record_callback_update(self, bot_id: str, update_id: int, callback: dict) -> str:
+    def record_callback_update(self, bot_id: str, update_id: int, callback: dict) -> tuple[str, dict | None]:
         return self._record_update(bot_id, update_id, None, None, callback)
 
-    def _record_update(self, bot_id, update_id, chat, inbound, callback) -> str:
+    def _record_update(self, bot_id, update_id, chat, inbound, callback) -> tuple[str, dict | None]:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             cursor = db.execute(
                 "SELECT next_offset FROM discovery_offsets WHERE bot_id=?", (bot_id,)).fetchone()
             if cursor and update_id < cursor["next_offset"]:
-                return "duplicate"
+                return "duplicate", None
             stamp = now()
-            outcome = "ignored"
+            outcome, receipt = "ignored", None
             if callback is not None:
-                outcome = self._capture_callback(db, bot_id, update_id, callback, stamp)
+                outcome, receipt = self._capture_callback(db, bot_id, update_id, callback, stamp)
                 if outcome == "full":
-                    return outcome
+                    return outcome, None
             elif inbound and not self._capture_inbox(db, bot_id, update_id, inbound, stamp):
                 # Commit the overflow marker without settling this update.
-                return "full"
+                return "full", None
             if chat:
                 db.execute("""
                     INSERT INTO discovered_chats
@@ -608,7 +608,8 @@ class Store:
                 VALUES(?,?,?) ON CONFLICT(bot_id) DO UPDATE SET
                     next_offset=excluded.next_offset, last_update_at=excluded.last_update_at
                 """, (bot_id, update_id + 1, stamp))
-        return outcome
+        # A receipt cannot escape until the transaction has committed.
+        return outcome, receipt
 
     @staticmethod
     def _revoke_binding(db, binding_id: str) -> int:
@@ -728,7 +729,7 @@ class Store:
         # comes from the confirmed delivery, binding and current scope generation.
         if (not event.get("request_id") or event["chat_type"] != "private"
                 or event["sender_id"] != event["chat_id"]):
-            return "ignored"
+            return "ignored", None
         request = db.execute("""SELECT r.*,l.binding_id,l.bot_id,l.chat_id,l.message_ids,
                 d.chat_type FROM interactive_requests r
             JOIN deliveries l ON l.id=r.id
@@ -740,26 +741,26 @@ class Store:
             (event["request_id"], bot_id, event["chat_id"], int(time.time()))).fetchone()
         if (not request or json.loads(request["message_ids"]) != [str(event["message_id"])]
                 or request["chat_type"] != event["chat_type"]):
-            return "ignored"
+            return "ignored", None
         scope = db.execute("""SELECT id FROM inbox_scopes
             WHERE bot_id=? AND chat_id=? AND sender_id=? AND binding_id=?""",
             (bot_id, event["chat_id"], event["sender_id"], request["binding_id"])).fetchone()
         if not scope or json.loads(request["responders"]).get(event["sender_id"]) != scope["id"]:
-            return "ignored"
+            return "ignored", None
         choices = json.loads(request["choices"])
         choice = next((c for c in choices if c["token"] == event["choice_token"]), None)
         if choice is None:
-            return "ignored"
+            return "ignored", None
         if db.execute("""SELECT 1 FROM interactive_responses
             WHERE (bot_id=? AND callback_id=?)
                 OR (request_id=? AND (scope_id=? OR ?='once'))""",
             (bot_id, event["callback_id"], request["id"], scope["id"], request["policy"])).fetchone():
-            return "duplicate"
+            return "duplicate", None
         if db.execute("SELECT 1 FROM inbox_events WHERE bot_id=? AND callback_id=?",
                       (bot_id, event["callback_id"])).fetchone():
-            return "duplicate"
+            return "duplicate", None
         if not Store._inbox_has_room(db, bot_id, stamp):
-            return "full"
+            return "full", None
         db.execute("""INSERT INTO interactive_responses(request_id,scope_id,bot_id,callback_id)
             VALUES(?,?,?,?)""", (request["id"], scope["id"], bot_id, event["callback_id"]))
         db.execute("""INSERT INTO inbox_events
@@ -770,7 +771,8 @@ class Store:
              event["chat_type"], update_id, event["message_id"], event["message_date"],
              request["event_type"], "", stamp, event["callback_id"], request["id"],
              request["binding_id"], request["context"], choice["id"]))
-        return "accepted"
+        return "accepted", {"label": choice["label"], "received_at": stamp,
+                            "chat_id": request["chat_id"], "message_id": event["message_id"]}
 
     def read_inbox(self, destination: str, limit: int = 5, event_type: str = "text",
                    context: str | None = None) -> dict:

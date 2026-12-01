@@ -151,7 +151,7 @@ class ChatDiscovery:
             for update in sorted(updates, key=lambda u: u["update_id"]):
                 callback = parse_callback_update(update)
                 if callback is not None:
-                    outcome = self.service.record_callback_update(bot_id, update["update_id"], callback)
+                    outcome, receipt = self.service.record_callback_update(bot_id, update["update_id"], callback)
                     if outcome == "full":
                         self.states[bot_id] = {"state": "inbox_full", "detail": "inbox_capacity"}
                         return count
@@ -165,6 +165,9 @@ class ChatDiscovery:
                         })
                     except BotApiError:
                         pass
+                    if receipt is not None:
+                        self.service.complete_interactive_message(
+                            token, receipt, update["callback_query"]["message"])
                     continue
                 event = parse_chat_update(update, bot_id, bot["username"])
                 if not self.service.store.record_discovery_update(
