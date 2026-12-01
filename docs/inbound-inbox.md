@@ -131,7 +131,10 @@ events. The aggregate is ok only when all relevant receivers are polling
 and fresh; an unhealthy receiver gives receiver_unavailable with state
 unavailable. The closed gate/discovery flag gives disabled. With no active
 destinations and discovery enabled, state is no_active_destinations and
-status is ok. Polling status older than three minutes is stale. Storage
+status is ok. Polling status older than three minutes is stale. The receiver uses
+30-second long polling (45-second HTTP timeout) without a success-path sleep;
+unsuccessful rounds and closed gates back off five seconds. See
+[receiver cadence and diagnostics](../TECHNICAL.md#runtime-behavior). Storage
 failures remain tool errors. Already stored events remain readable during
 receiver outages when the destination and bot are enabled. Empty events
 with status ok means no matching stored work, not proof Telegram has no

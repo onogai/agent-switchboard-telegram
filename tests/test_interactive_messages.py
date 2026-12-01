@@ -558,3 +558,31 @@ class InteractiveTests(unittest.TestCase):
                 result = asyncio.run(app.telegram_inbox_read())
                 self.assertEqual("disabled", result["receiver"]["state"])
                 self.assertEqual("receiver_unavailable", result["status"])
+
+    def test_callback_timing_diagnostics_are_sanitized_and_ack_precedes_edit(self):
+        self.send(text="private-message-content", context="private-context")
+        self.api.answer_failure = BotApiError("telegram_http_400", description="private-error-description")
+        cb = self.callback(1)
+        private_token = cb["callback_query"]["data"]
+        with self.assertLogs("uvicorn.error.telegram.receiver", level="INFO") as logs:
+            self.poll(cb)
+        message = "\n".join(logs.output)
+        self.assertIn("lock_wait_ms=", message)
+        self.assertIn("durable_ms=", message)
+        self.assertIn("outcome=accepted", message)
+        self.assertIn("total_ms=", message)
+        self.assertIn("ack=failed", message)
+        self.assertIn("ack_ms=", message)
+        self.assertIn("edit_attempted=True", message)
+        self.assertIn("edit_ms=", message)
+        for secret in ("fake-token", private_token, "private-message-content",
+                       "private-context", "private-error-description"):
+            self.assertNotIn(secret, message)
+        self.assertEqual(1, len(self.read()))
+        self.assertEqual(1, len(self.api.answers))
+        self.assertEqual(1, len(self.api.edits))
+        with self.assertLogs("uvicorn.error.telegram.receiver", level="INFO") as logs:
+            self.poll(self.callback(2))
+        self.assertIn("outcome=duplicate", "\n".join(logs.output))
+        self.assertIn("edit_attempted=False", "\n".join(logs.output))
+        self.assertEqual(1, len(self.api.edits))

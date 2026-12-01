@@ -122,6 +122,10 @@ Telegram answerCallbackQuery is best effort after durable settlement; it
 closes the button spinner and reports recorded or unavailable/already recorded.
 Failure to answer does not undo accepted work. After this ACK attempt, a
 newly accepted response triggers best-effort editing of the original message.
+The receiver uses 30-second long polling and immediately repolls after a
+successful round. Sanitized timing logs separate lock wait, durable settlement,
+Telegram ACK, edit (including fallback) and total processing time; see
+[receiver diagnostics](../TECHNICAL.md#runtime-behavior).
 A full inbox stops the batch
 without advancing offset or answering that callback; retry is subject to
 Telegram retention and request expiry. The user may see a spinner timeout.
