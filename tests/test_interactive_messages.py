@@ -1,0 +1,288 @@
+"""T2 interactive transport: real SQLite, fake Telegram, no production traffic."""
+import asyncio
+import sqlite3
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+from cryptography.fernet import Fernet
+
+import telegram_service.app as app
+from telegram_service.bot_api import BotApiError
+from telegram_service.discovery import ChatDiscovery, parse_callback_update
+from telegram_service.service import TelegramDelivery
+from telegram_service.store import DeliveryError, Store
+
+
+class FakeAPI:
+    def __init__(self):
+        self.messages = []
+        self.updates = []
+        self.answers = []
+        self.offsets = []
+        self.send_failure = None
+        self.answer_failure = None
+
+    def call(self, token, method, payload=None):
+        if method == "sendMessage":
+            self.messages.append(payload)
+            if self.send_failure:
+                raise self.send_failure
+            return {"message_id": len(self.messages), "chat": {"id": int(payload["chat_id"])}}
+        if method == "getWebhookInfo":
+            return {"url": ""}
+        if method == "getUpdates":
+            self.offsets.append(payload.get("offset"))
+            self.assert_callbacks_enabled = "callback_query" in payload["allowed_updates"]
+            return self.updates
+        if method == "answerCallbackQuery":
+            self.answers.append(payload)
+            if self.answer_failure:
+                raise self.answer_failure
+            return True
+        raise AssertionError(method)
+
+
+class InteractiveTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "telegram.sqlite"
+        self.key = Fernet.generate_key().decode()
+        self.store = Store(self.path, self.key)
+        self.store.add_bot("101", "test_bot", "Test", "fake-token")
+        self.store.add_destination("group", "101", "-100", "Group", "supergroup")
+        self.scope = self.store.grant_inbox("101", "-100", "123")["id"]
+        self.other = self.store.grant_inbox("101", "-100", "124")["id"]
+        self.api = FakeAPI()
+        self.service = TelegramDelivery(self.store, self.api)
+        self.receiver = ChatDiscovery(self.service)
+
+    def send(self, key="key", **overrides):
+        args = dict(destination="group", text="Choose", event_type="approval",
+                    context="proposal:42", choices=[{"id": "yes", "label": "Approve"},
+                    {"id": "no", "label": "Reject"}], sender_ids=["123", "124"],
+                    idempotency_key=key)
+        return self.service.send_interactive(**{**args, **overrides})
+
+    def callback(self, update_id, message_id=1, sender=123, choice=0, **overrides):
+        data = self.api.messages[message_id-1]["reply_markup"]["inline_keyboard"][choice][0]["callback_data"]
+        query = {"id": f"q{update_id}", "from": {"id": sender, "is_bot": False},
+                 "data": data, "message": {"message_id": message_id,
+                 "date": int(time.time()), "chat": {"id": -100, "type": "supergroup"}}}
+        return {"update_id": update_id, "callback_query": {**query, **overrides}}
+
+    def poll(self, *updates):
+        self.api.updates = list(updates)
+        self.receiver.poll_once()
+
+    def read(self, scope=None, kind="approval", **kw):
+        return self.store.read_inbox(scope or self.scope, event_type=kind, **kw)["events"]
+
+    def test_send_and_filter_structured_callback_restart(self):
+        result = self.send(parse_mode="HTML", text="<b>Choose</b>")
+        self.assertEqual("accepted", result["status"])
+        self.assertEqual(result, self.send(parse_mode="HTML", text="<b>Choose</b>"))
+        self.assertEqual(1, len(self.api.messages))
+        keyboard = self.api.messages[0]["reply_markup"]["inline_keyboard"]
+        self.assertEqual("HTML", self.api.messages[0]["parse_mode"])
+        self.assertTrue(all(1 <= len(row[0]["callback_data"].encode()) <= 64 for row in keyboard))
+        self.assertNotIn("proposal:42", str(keyboard))
+        self.assertNotIn(self.scope, str(keyboard))
+        self.send("feedback", event_type="shopping.feedback", context="deal:7", policy="per_sender")
+        text = {"update_id": 1, "message": {"message_id": 90, "date": int(time.time()),
+                "chat": {"id": -100, "type": "supergroup"}, "from": {"id": 123, "is_bot": False},
+                "text": "free text"}}
+        self.poll(text, self.callback(2), self.callback(3, message_id=2, choice=1))
+        self.assertTrue(self.api.assert_callbacks_enabled)
+        self.assertEqual("Response recorded", self.api.answers[-1]["text"])
+        self.assertEqual(["free text"], [e["text"] for e in self.store.read_inbox(self.scope)["events"]])
+        approval = self.read()[0]
+        self.assertEqual(("approval", "proposal:42", "yes", "q2", result["delivery_id"], 1),
+                         tuple(approval[k] for k in ("event_type", "context", "choice_id",
+                                                     "callback_id", "request_id", "message_id")))
+        self.assertEqual(result["binding_id"], approval["binding_id"])
+        self.assertNotIn("text", approval)
+        self.assertNotIn(self.scope, str(approval))
+        self.assertEqual([], self.read(context="proposal:other"))
+        self.assertEqual("no", self.read(kind="shopping.feedback", context="deal:7")[0]["choice_id"])
+        self.assertFalse(self.store.read_inbox(self.scope, 1, "approval")["more"])
+        restored = Store(self.path, self.key)
+        self.assertEqual([approval], restored.read_inbox(self.scope, event_type="approval")["events"])
+        self.assertEqual([approval["id"]], restored.ack_inbox(self.scope, [approval["id"]])["settled"])
+        self.assertEqual([], restored.read_inbox(self.scope, event_type="approval")["events"])
+
+    def test_once_and_per_sender_after_ack_and_restart(self):
+        self.send()
+        self.poll(self.callback(1), self.callback(2, sender=124), self.callback(3, choice=1))
+        event = self.read()[0]
+        self.assertEqual([], self.read(self.other))
+        self.store.ack_inbox(self.scope, [event["id"]])
+        self.store = Store(self.path, self.key)
+        self.service = TelegramDelivery(self.store, self.api)
+        self.receiver = ChatDiscovery(self.service)
+        self.poll(self.callback(1), self.callback(4), self.callback(5, sender=124))
+        self.assertEqual([], self.read())
+        self.assertEqual([], self.read(self.other))
+        self.send("multiple", policy="per_sender")
+        self.poll(self.callback(6, 2), self.callback(7, 2, sender=124, choice=1),
+                  self.callback(8, 2, choice=1))
+        self.assertEqual("yes", self.read()[0]["choice_id"])
+        self.assertEqual("no", self.read(self.other)[0]["choice_id"])
+        self.assertEqual(1, len(self.read()))
+
+    def test_wrong_identity_and_binding_revoke_regrant(self):
+        self.send()
+        cb = self.callback(1)
+        wrong_message = dict(cb["callback_query"]["message"], message_id=999)
+        wrong_chat = dict(cb["callback_query"]["message"], chat={"id": -999, "type": "supergroup"})
+        token = cb["callback_query"]["data"]
+        wrong_token = token[:-1] + ("A" if token[-1] != "A" else "B")
+        self.poll(self.callback(1, sender=999), self.callback(2, message=wrong_message),
+                  self.callback(3, message=wrong_chat), self.callback(4, data=wrong_token),
+                  self.callback(5, data="arbitrary"), self.callback(6, **{"from": {"id": 123, "is_bot": True}}))
+        self.assertEqual([], self.read())
+        self.store.revoke_inbox(self.scope)
+        self.scope = self.store.grant_inbox("101", "-100", "123")["id"]
+        self.poll(self.callback(7))
+        self.assertEqual([], self.read())
+        old = self.store.get_destination("group")
+        self.store.record_discovery_update("101", 8, {"chat_id": "-200", "chat_type": "supergroup",
+                                     "title": "New", "source": "membership", "present": True})
+        self.store.rebind_destination("group", old["binding_id"], "101", "-200", "supergroup", "Group")
+        self.poll(self.callback(9, sender=124))
+        self.assertEqual([], self.read(self.other))
+
+    def test_expiry_cleanup_keeps_pending_and_rejects_late_click(self):
+        self.send(policy="per_sender", expires_in_seconds=60)
+        self.poll(self.callback(1))
+        event = self.read()[0]
+        with self.store.connect() as db:
+            db.execute("UPDATE interactive_requests SET expires_at=0")
+        self.poll(self.callback(2, sender=124))
+        self.assertEqual([], self.read(self.other))
+        self.assertEqual([event], self.read())
+        with self.store.connect() as db:
+            self.assertEqual(0, db.execute("SELECT COUNT(*) FROM interactive_requests").fetchone()[0])
+            self.assertEqual(0, db.execute("SELECT COUNT(*) FROM interactive_responses").fetchone()[0])
+        self.assertEqual([event["id"]], self.store.ack_inbox(self.scope, [event["id"]])["settled"])
+
+    def test_failure_uncertainty_and_idempotency(self):
+        for status, failure in (
+                ("unknown", BotApiError("telegram_outcome_unknown", uncertain=True)),
+                ("failed", BotApiError("telegram_http_400"))):
+            self.api.send_failure = failure
+            result = self.send(status)
+            self.assertEqual(status, result["status"])
+            self.assertEqual(result, self.send(status))
+        self.assertEqual(2, len(self.api.messages))
+        self.poll(self.callback(1), self.callback(2, 2))
+        self.assertEqual([], self.read())
+        with self.assertRaises(DeliveryError):
+            self.send("unknown", context="different")
+        self.api.send_failure = None
+        with patch.object(self.store, "finish", side_effect=sqlite3.OperationalError("disk")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.send("crash")
+        self.poll(self.callback(3, 3))
+        self.assertEqual([], self.read())
+        self.assertEqual("unknown", self.send("crash")["status"])
+        self.assertEqual(3, len(self.api.messages))
+
+    def test_atomic_callback_offset_and_ack_failure(self):
+        self.send()
+        self.store.record_discovery_update("101", 1, None)
+        with self.store.connect() as db:
+            db.execute("""CREATE TRIGGER fail_offset BEFORE UPDATE ON discovery_offsets
+                       WHEN NEW.next_offset=3 BEGIN SELECT RAISE(ABORT,'test'); END""")
+        callback = self.callback(2)
+        self.poll(callback)
+        self.assertEqual("error", self.receiver.states["101"]["state"])
+        self.assertEqual(2, self.store.discovery_offset("101"))
+        self.assertEqual([], self.read())
+        self.assertEqual([], self.api.answers)
+        with self.store.connect() as db:
+            self.assertEqual(0, db.execute("SELECT COUNT(*) FROM interactive_responses").fetchone()[0])
+            db.execute("DROP TRIGGER fail_offset")
+        self.api.answer_failure = BotApiError("telegram_http_400")
+        self.poll(callback)
+        self.assertEqual(3, self.store.discovery_offset("101"))
+        event = self.read()[0]
+        self.poll(callback)
+        self.assertEqual([event], self.read())
+
+    def test_backpressure_and_concurrent_clicks(self):
+        self.send()
+        with patch("telegram_service.store.INBOX_CAPACITY", 0):
+            self.poll(self.callback(1))
+            self.assertEqual("inbox_full", self.receiver.states["101"]["state"])
+            self.assertIsNone(self.store.discovery_offset("101"))
+            self.assertEqual([], self.api.answers)
+        one = parse_callback_update(self.callback(1))
+        two = parse_callback_update(self.callback(2, sender=124))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(self.store.record_callback_update, "101", i, event)
+                       for i, event in ((1, one), (2, two))]
+            outcomes = [f.result() for f in futures]
+        self.assertEqual(1, outcomes.count("accepted"))
+        self.assertEqual(1, len(self.read()) + len(self.read(self.other)))
+
+    def test_validation_and_no_implicit_grant(self):
+        for args in ({"sender_ids": ["999"]}, {"event_type": "text"}, {"context": ""},
+                     {"choices": [{"id": "a", "label": "A"}]}, {"policy": "unlimited"},
+                     {"expires_in_seconds": 0}, {"text": "a" * 4097}, {"idempotency_key": ""}):
+            with self.assertRaises(DeliveryError, msg=str(args)):
+                self.send(**args)
+        self.assertEqual([], self.api.messages)
+        self.assertEqual([], self.store.recent())
+        with patch("telegram_service.store.INTERACTIVE_CAPACITY", 0):
+            with self.assertRaises(DeliveryError):
+                self.send()
+        self.assertEqual([], self.store.recent())
+
+    def test_migration_preserves_t1_event_and_offset(self):
+        self.store.record_discovery_update("101", 1, None, {
+            "chat_id": "-100", "chat_type": "supergroup", "sender_id": "123",
+            "message_id": 1, "message_date": int(time.time()), "text": "original"})
+        old = self.store.read_inbox(self.scope)["events"]
+        # Reconstruct the exact T1 table, retaining its original data.
+        with self.store.connect() as db:
+            db.execute("ALTER TABLE inbox_events RENAME TO inbox_events_t2")
+            db.execute("""CREATE TABLE inbox_events(
+                id TEXT PRIMARY KEY, scope_id TEXT NOT NULL REFERENCES inbox_scopes(id) ON DELETE CASCADE,
+                bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, sender_id TEXT NOT NULL,
+                chat_type TEXT NOT NULL, update_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+                message_date INTEGER NOT NULL, event_type TEXT NOT NULL, text TEXT NOT NULL,
+                received_at TEXT NOT NULL, UNIQUE(bot_id,chat_id,message_id))""")
+            fields = ("id,scope_id,bot_id,chat_id,sender_id,chat_type,update_id,"
+                      "message_id,message_date,event_type,text,received_at")
+            db.execute(f"INSERT INTO inbox_events({fields}) SELECT {fields} FROM inbox_events_t2")
+            db.execute("DROP TABLE inbox_events_t2")
+        self.store = Store(self.path, self.key)
+        self.service = TelegramDelivery(self.store, self.api)
+        self.receiver = ChatDiscovery(self.service)
+        self.assertEqual(old, self.store.read_inbox(self.scope)["events"])
+        self.assertEqual(2, self.store.discovery_offset("101"))
+        self.send(policy="per_sender")
+        self.poll(self.callback(2), self.callback(3, sender=124))
+        self.assertEqual(old, self.store.read_inbox(self.scope)["events"])
+        self.assertEqual(1, len(self.read()))
+        self.assertEqual(1, len(self.read(self.other)))
+        self.assertEqual(old, Store(self.path, self.key).read_inbox(self.scope)["events"])
+
+    def test_mcp_filter_and_send_contract(self):
+        with patch.object(app, "_service", self.service), patch.object(app, "_discovery", self.receiver):
+            result = asyncio.run(app.telegram_send_interactive("group", "Choose", "approval",
+                "proposal:42", [{"id": "y", "label": "Yes"}, {"id": "n", "label": "No"}],
+                ["123"], "mcp"))
+            self.assertEqual("accepted", result["status"])
+            self.assertNotIn("bot_id", result)
+            self.poll(self.callback(1))
+            self.assertEqual([], asyncio.run(app.telegram_inbox_read(self.scope))["events"])
+            result = asyncio.run(app.telegram_inbox_read(self.scope, event_type="approval"))
+            self.assertEqual("y", result["events"][0]["choice_id"])
+            self.assertEqual([result["events"][0]["id"]],
+                             asyncio.run(app.telegram_inbox_ack(self.scope, [result["events"][0]["id"]]))["settled"])

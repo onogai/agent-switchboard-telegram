@@ -151,3 +151,7 @@ The preflight intentionally does **not** prove Docker image parity,
 network/DNS compatibility, Manager proxy routing or the live container's
 mounts/UID. Confirm those separately before a targeted deployment. Do not
 display environment variables containing encryption keys or service tokens.
+
+## Interactive delivery (T2)
+
+The same receiver handles inline-button callbacks. See [T2 interactive messages](docs/interactive-messages.md) for the send contract, binding and scope validation, callback identity, expiry, response cardinality and inbox filtering. Telegram callback acknowledgment is separate from MCP ACK.

@@ -21,6 +21,11 @@ Inbound capture is disabled until explicit private authorization. See
 [Inbound inbox operations](docs/inbound-inbox.md) for configuration, grants,
 consumer semantics and isolated acceptance.
 
+Interactive delivery: `telegram_send_interactive` sends one message with
+inline buttons, with explicit authorized responders, expiry and response policy.
+Responses use the same inbox with exact event-type/context filters.
+See [T2 interactive messages](docs/interactive-messages.md).
+
 Modern Gateway uses the `telegramhub` Registry source; its public names,
 OAuth, approvals and grants remain Core responsibilities.
 

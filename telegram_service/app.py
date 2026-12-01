@@ -132,10 +132,28 @@ async def send_telegram(message: str) -> str:
     return f"Telegram message sent (ID: {delivery['message_ids'][0]})."
 
 
-async def telegram_inbox_read(scope_id: str, limit: int = 5) -> dict:
-    """Read pending untrusted text for a privately granted scope; never acknowledges."""
+async def telegram_send_interactive(destination: str, text: str, event_type: str,
+                                    context: str, choices: list[dict[str, str]],
+                                    sender_ids: list[str], idempotency_key: str,
+                                    policy: str = "once", expires_in_seconds: int = 3600,
+                                    parse_mode: str | None = None) -> dict:
+    """Send one message with choices for explicitly authorized responders; no business action."""
     try:
-        result = await asyncio.to_thread(delivery_service().store.read_inbox, scope_id, limit)
+        delivery = await asyncio.to_thread(delivery_service().send_interactive,
+            destination, text, event_type, context, choices, sender_ids, idempotency_key,
+            policy, expires_in_seconds, parse_mode)
+    except sqlite3.Error:
+        raise DeliveryError("Interactive delivery storage unavailable; do not blindly resend") from None
+    return {k: v for k, v in delivery.items()
+            if k not in {"bot_id", "chat_id", "logical_idempotency_key"}}
+
+
+async def telegram_inbox_read(scope_id: str, limit: int = 5, event_type: str = "text",
+                              context: str | None = None) -> dict:
+    """Read pending events of one exact type/scope (optional context); never acknowledges."""
+    try:
+        result = await asyncio.to_thread(delivery_service().store.read_inbox,
+                                         scope_id, limit, event_type, context)
     except sqlite3.Error:
         raise DeliveryError("Inbox storage unavailable") from None
     bot_id = result.pop("bot_id")
@@ -166,6 +184,8 @@ mcp.tool(telegram_upsert_summary, annotations=ToolAnnotations(
     read_only_hint=False, destructive_hint=True, open_world_hint=False))
 mcp.tool(send_telegram, annotations=ToolAnnotations(
     read_only_hint=False, destructive_hint=True, open_world_hint=False))
+mcp.tool(telegram_send_interactive, annotations=ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False))
 mcp.tool(telegram_inbox_read, annotations=ToolAnnotations(
     read_only_hint=True, destructive_hint=False, open_world_hint=False))
 mcp.tool(telegram_inbox_ack, annotations=ToolAnnotations(

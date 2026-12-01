@@ -87,6 +87,38 @@ def parse_inbound_update(update: dict) -> dict | None:
             "message_date": message["date"], "text": text}
 
 
+_CALLBACK_DATA = re.compile(r"^i:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([A-Za-z0-9_-]{22})$")
+
+
+def parse_callback_update(update: dict) -> dict | None:
+    """Extract a callback ID for Telegram ACK, plus validated transport fields."""
+    query = update.get("callback_query")
+    if not isinstance(query, dict):
+        return None
+    callback_id = query.get("id")
+    if not isinstance(callback_id, str) or not 1 <= len(callback_id) <= 128:
+        return None
+    event = {"callback_id": callback_id}
+    sender = query.get("from")
+    message = query.get("message")
+    data = query.get("data")
+    match = _CALLBACK_DATA.fullmatch(data) if isinstance(data, str) else None
+    if (not match or not isinstance(sender, dict) or sender.get("is_bot") is not False
+            or type(sender.get("id")) is not int or sender["id"] <= 0
+            or not isinstance(message, dict) or type(message.get("message_id")) is not int
+            or message["message_id"] <= 0 or type(message.get("date")) is not int
+            or message["date"] <= 0):
+        return event
+    chat = message.get("chat")
+    if (not isinstance(chat, dict) or type(chat.get("id")) is not int
+            or chat.get("type") not in ("private", "group", "supergroup")):
+        return event
+    return {**event, "request_id": match.group(1), "choice_token": match.group(2),
+            "sender_id": str(sender["id"]), "chat_id": str(chat["id"]),
+            "chat_type": chat["type"], "message_id": message["message_id"],
+            "message_date": message["date"]}
+
+
 class ChatDiscovery:
     """One receiver inside the Telegram container; no public HTTP routes or agents."""
     def __init__(self, service: TelegramDelivery):
@@ -105,7 +137,7 @@ class ChatDiscovery:
                                        "detail": "Telegram webhook already configured"}
                 return 0
             payload = {"timeout": 5, "limit": 100,
-                       "allowed_updates": ["my_chat_member", "message", "channel_post"]}
+                       "allowed_updates": ["my_chat_member", "message", "channel_post", "callback_query"]}
             offset = self.service.store.discovery_offset(bot_id)
             if offset is not None:
                 payload["offset"] = offset
@@ -117,6 +149,23 @@ class ChatDiscovery:
                 raise BotApiError("telegram_invalid_updates")
             count = 0
             for update in sorted(updates, key=lambda u: u["update_id"]):
+                callback = parse_callback_update(update)
+                if callback is not None:
+                    outcome = self.service.record_callback_update(bot_id, update["update_id"], callback)
+                    if outcome == "full":
+                        self.states[bot_id] = {"state": "inbox_full", "detail": "inbox_capacity"}
+                        return count
+                    # Telegram's spinner ACK is best effort and happens only
+                    # after durable settlement. It never acknowledges inbox work.
+                    try:
+                        self.service.api.call(token, "answerCallbackQuery", {
+                            "callback_query_id": callback["callback_id"],
+                            "text": ("Response recorded" if outcome == "accepted"
+                                     else "Response unavailable or already recorded"),
+                        })
+                    except BotApiError:
+                        pass
+                    continue
                 event = parse_chat_update(update, bot_id, bot["username"])
                 if not self.service.store.record_discovery_update(
                         bot_id, update["update_id"], event, parse_inbound_update(update)):
@@ -137,5 +186,6 @@ class ChatDiscovery:
     def poll_once(self) -> int:
         # Disable is suspension: leave Telegram's retained backlog unsettled
         # until polling resumes. The store separately enforces current grants.
+        self.service.store.cleanup_interactive()
         return sum(self.poll_bot(bot) for bot in self.service.store.list_bots()
                    if bot["enabled"])

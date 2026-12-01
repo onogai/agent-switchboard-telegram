@@ -46,7 +46,8 @@ routes are independent and cannot implicitly authorize or transfer inbound scope
 Only ordinary human text from message updates is accepted, with concrete
 from.id, chat.id, message_id and date. No anonymous sender_chat, via_bot,
 bot-generated message, slash command (including /register), edits, channel
-posts, media-only messages or callbacks. Telegram group privacy settings can
+posts or media-only messages. Button callbacks follow the separate
+[T2 interactive contract](interactive-messages.md). Telegram group privacy settings can
 prevent ordinary messages reaching the bot; configure an isolated test bot
 appropriately if using groups. Events dated before the grant's Telegram-second
 timestamp are excluded (same-second timestamps cannot distinguish order).
@@ -57,7 +58,11 @@ No names, raw updates, or bot tokens are retained in the inbox.
 Grant telegram_inbox_read and telegram_inbox_ack independently in Core
 under the deployed source's public tool names.
 
-telegram_inbox_read(scope_id, limit=5): limit 1–10, oldest stored events first.
+telegram_inbox_read(scope_id, limit=5, event_type="text", context=None):
+limit 1–10, oldest stored matching events first. Default calls retain the
+T1 text-only behavior and envelope. T2 callers select a specific interactive
+event type and optionally its exact opaque context; see
+[interactive messages](interactive-messages.md) for callback fields.
 Returns status ("ok" or "receiver_unavailable"), receiver state, events,
 and more (additional pending events exist). Each event contains id (random
 stable opaque ID), event_type ("text"), bot_id, chat_id, sender_id, chat_type,
@@ -77,7 +82,9 @@ or different-scope ID is indistinguishable and has no effect. ACK retry is
 safe; a revoked or disabled capability is rejected. ACK only after successful
 handling. Reads never settle events.
 
-One logical consumer per scope is the supported operational model. Concurrent
+One logical consumer per scope and event partition is the supported operational
+model. Filters partition work, not authority; overlapping readers can still
+receive the same event. Concurrent
 reads can return the same pending events (no lease or reservation). Concurrent
 ACKs are serialized; only one deletes each event. Consumers needing exactly-once
 external side effects must make their handling idempotent using the event ID.
@@ -92,37 +99,25 @@ a regression test now uses the normal poll_once path, verifies no polling or
 offset movement while disabled, and checks authorized backlog recovery,
 unauthorized exclusion, stable pending IDs and duplicate replay on re-enable.
 
-R2 (deferred to T2): the current UNIQUE(bot_id,chat_id,message_id) constraint
-is specifically for T1 text. Before storing callbacks, migrate the inbox
-table transactionally to replace this constraint with text-specific
-uniqueness (a partial unique index on bot_id, chat_id, message_id for
-event_type='text'). Callback events must have their own transport identity
-(e.g. uniqueness by bot_id and Telegram callback_query.id), separate from
-the original message_id, which remains context and may repeat. Preserve
-existing event IDs, scopes, pending content and polling offsets during the
-migration; keep atomic persistence/offset advancement and verify text
-deduplication, callback replay deduplication and multiple callbacks for
-one original message. No callback fields or schema changes in T1.
+R2 (implemented in T2): the inbox table is migrated transactionally to
+text-specific message uniqueness and a separate callback identity index.
+The interactive response ledger prevents duplicate responses even after ACK.
+Original message IDs may repeat across callback events. Existing event IDs,
+scopes, pending content, row order and offsets are preserved.
 
-R3 (deferred to T2): extend the read tool with optional exact filters for
-event type and, where necessary to separate callback workflows sharing a
-scope, a stable operator-defined opaque context/routing discriminator.
-Existing calls without a filter should continue to read ordinary text,
-not unexpectedly consume new callback types. Apply filters inside the
-authorized scope before ordering, LIMIT and calculation of more; an empty
-filtered result must remain distinguishable from receiver/storage failure.
-ACK continues to address explicit event IDs within the authorized scope.
-Filters partition work, not authority; they do not replace scope
-authorization or Core grants. T2 must test independent readers for text,
-shopping feedback and approvals without introducing multi-subscriber
-semantics. No filter API or callback/business logic is added in T1.
+R3 (implemented in T2): read accepts exact event_type and optional context
+filters within the authorized scope, before LIMIT and more calculation.
+Unfiltered calls default to text. ACK remains explicit and scope-bound.
+See [interactive messages](interactive-messages.md) for the full contract.
 
 ## Durability and capacity
 
 Inbox and discovery writes share the existing SQLite transaction with the next
 Telegram offset. A failed transaction is rolled back; the receiver stops the
 batch rather than settling later updates. Duplicate update IDs are ignored by
-the persisted offset; pending physical message identities are also unique.
+the persisted offset; pending text message identities and callback identities
+have separate uniqueness constraints. The interactive response ledger additionally
+enforces response policy until request expiry.
 Telegram's existing offset reset after a week of inactivity is retained;
 Telegram holds updates for at most 24 hours. ACK deletes content immediately
 from the logical database; no ACK tombstones are needed because the committed
@@ -130,8 +125,8 @@ offset is advanced in the same transaction as insertion. Revocation deletes
 pending content explicitly. SQLite free pages/WAL/backups are not secure erasure.
 
 Pending events have no automatic expiry. At most 1000 grants and 1000 pending
-events globally, each text at most 4096 UTF-16 units; a read returns at most 10
-events. When full, the receiver stops on the first authorized event that cannot
+events globally, each text at most 4096 UTF-16 units; callback contexts at most 1024
+characters. Both kinds share capacity; a read returns at most 10 events. When full, the receiver stops on the first authorized event that cannot
 be stored, records durable first/last overflow timestamps and reports inbox_full.
 It will retry the unadvanced offset after capacity frees. No pending events are
 silently evicted. This blocks subsequent updates on that bot, including
