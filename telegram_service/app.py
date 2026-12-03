@@ -19,7 +19,7 @@ from starlette.applications import Starlette
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Mount, Route
 
-from .bot_api import BotApiError, safe_description
+from .bot_api import BotApiError
 from .discovery import ChatDiscovery
 from .service import TelegramDelivery, units
 from .store import DeliveryError, Store
@@ -108,7 +108,7 @@ async def telegram_send(destination: str, text: str, idempotency_key: str | None
                                            idempotency_key, parse_mode)
     except DeliveryError as exc:
         # Expected delivery rejections are safe to expose as MCP tool errors.
-        raise ToolError(safe_description(str(exc)) or "Telegram delivery rejected") from None
+        raise ToolError(str(exc)) from None
     # Physical chat identifiers belong to Admin history, not agent-facing MCP.
     return {key: value for key, value in delivery.items()
             if key not in {"bot_id", "chat_id", "logical_idempotency_key"}}
