@@ -239,5 +239,34 @@ class TelegramServiceTests(unittest.TestCase):
                 BotApi().call("fake-token", method, {"timeout": 30} if method == "getUpdates" else {})
                 self.assertEqual(45 if method == "getUpdates" else 15, opened.call_args.kwargs["timeout"])
 
+class TelegramMcpErrorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_html_returns_specific_mcp_error_without_delivery(self):
+        from fastmcp import Client
+        from telegram_service import app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bot = FakeBot()
+            service = TelegramDelivery(
+                Store(Path(tmp) / "telegram.sqlite3", Fernet.generate_key().decode()), bot)
+            service.register_bot("secret_token", "Main bot")
+            service.register_destination("news", "101", "-10012345", "News")
+            with patch.object(app, "_service", service):
+                async with Client(app.mcp) as client:
+                    result = await client.call_tool(
+                        "telegram_send",
+                        {"destination": "news", "text": "Hello<br>World", "parse_mode": "HTML"},
+                        raise_on_error=False)
+                    self.assertTrue(result.is_error)
+                    self.assertIn("Unsupported Telegram HTML tag: br", result.content[0].text)
+                    self.assertFalse([c for c in bot.calls if c[1] == "sendMessage"])
+                    self.assertNotIn("secret_token", result.content[0].text)
+
+                    accepted = await client.call_tool(
+                        "telegram_send",
+                        {"destination": "news", "text": "<b>Hello</b>", "parse_mode": "HTML"})
+                    self.assertFalse(accepted.is_error)
+                    self.assertEqual(1, len([c for c in bot.calls if c[1] == "sendMessage"]))
+
+
 if __name__ == "__main__":
     unittest.main()

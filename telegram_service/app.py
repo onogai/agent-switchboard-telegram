@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from starlette.applications import Starlette
 from starlette.responses import HTMLResponse, JSONResponse
@@ -102,8 +103,12 @@ async def list_destinations() -> dict:
 async def telegram_send(destination: str, text: str, idempotency_key: str | None = None,
                         parse_mode: str | None = None) -> dict:
     """Publish plain text or Telegram HTML (parse_mode="HTML") to an enabled destination."""
-    delivery = await asyncio.to_thread(delivery_service().send, destination, text,
-                                       idempotency_key, parse_mode)
+    try:
+        delivery = await asyncio.to_thread(delivery_service().send, destination, text,
+                                           idempotency_key, parse_mode)
+    except DeliveryError as exc:
+        # Expected delivery rejections are safe to expose as MCP tool errors.
+        raise ToolError(str(exc)) from None
     # Physical chat identifiers belong to Admin history, not agent-facing MCP.
     return {key: value for key, value in delivery.items()
             if key not in {"bot_id", "chat_id", "logical_idempotency_key"}}
