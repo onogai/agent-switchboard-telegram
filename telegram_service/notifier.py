@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 import time
 
 import httpx
 
 from .store import Store, now
+
+# Trigger tokens may be in URL paths or queries. HTTPX logs full URLs at INFO.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 class InboxNotifier:
@@ -24,15 +28,21 @@ class InboxNotifier:
         result = {"attempted_at": now()}
         try:
             async with asyncio.timeout(10):
-                async with client.stream("POST", webhook["webhook_url"], content=b"") as response:
+                async with client.stream("POST", webhook["webhook_url"], content=b"", follow_redirects=False) as response:
                     result["http_status"] = response.status_code
                     result["status"] = "ok" if 200 <= response.status_code < 300 else "http_error"
-        except (httpx.HTTPError, TimeoutError, ValueError):
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError):
             result["status"] = "request_failed"
         self.last_result[webhook_id] = result
 
-    async def poll_once(self, client):
+    async def poll_once(self, client, gate_open=lambda: True):
+        if not gate_open():
+            self.last_attempt.clear()
+            return
         webhooks = await asyncio.to_thread(self.store.list_inbox_webhooks)
+        if not gate_open():
+            self.last_attempt.clear()
+            return
         existing = {w["webhook_id"] for w in webhooks}
         for webhook_id in set(self.last_result) - existing:
             self.last_result.pop(webhook_id, None)
@@ -57,7 +67,7 @@ class InboxNotifier:
             while True:
                 if gate_open():
                     try:
-                        await self.poll_once(client)
+                        await self.poll_once(client, gate_open)
                     except sqlite3.Error:
                         pass  # retry local state on the next round
                 else:

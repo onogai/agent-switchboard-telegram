@@ -113,6 +113,55 @@ class InboxWebhookTests(unittest.IsolatedAsyncioTestCase):
         await self.tick(60)
         self.assertEqual(1, len(self.requests))
 
+    async def test_network_failure_and_invalid_url_are_isolated(self):
+        failed = self.add(url="http://bad/hook")
+        invalid = self.add(url="http://invalid/hook")
+        healthy = self.add(url="http://good/hook")
+        self.message(1)
+
+        def handle(request):
+            if request.url.host == "bad":
+                raise httpx.ConnectError("private URL", request=request)
+            if request.url.host == "invalid":
+                raise httpx.InvalidURL("private URL")
+            return httpx.Response(204)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            await self.notifier.poll_once(client)
+        self.assertEqual("request_failed", self.notifier.last_result[failed["webhook_id"]]["status"])
+        self.assertEqual("request_failed", self.notifier.last_result[invalid["webhook_id"]]["status"])
+        self.assertEqual("ok", self.notifier.last_result[healthy["webhook_id"]]["status"])
+        self.assertNotIn("private URL", str(self.notifier.last_result))
+        self.assertEqual(1, len(self.store.read_inbox("test")["items"]))
+
+    async def test_gate_closes_during_local_read(self):
+        self.add()
+        self.message(1)
+        gate = True
+        read = self.store.list_inbox_webhooks
+
+        def close_after_read():
+            nonlocal gate
+            rows = read()
+            gate = False
+            return rows
+
+        with patch.object(self.store, "list_inbox_webhooks", side_effect=close_after_read):
+            await self.notifier.poll_once(self.client, lambda: gate)
+        self.assertEqual([], self.requests)
+        gate = True
+        await self.notifier.poll_once(self.client, lambda: gate)
+        self.assertEqual(1, len(self.requests))
+
+    async def test_redirect_never_followed_even_with_client_default(self):
+        self.add()
+        self.message(1)
+        self.status = 302
+        async with httpx.AsyncClient(transport=httpx.MockTransport(self.handle),
+                                     follow_redirects=True) as client:
+            await self.notifier.poll_once(client)
+        self.assertEqual(1, len(self.requests))
+
     async def test_validation(self):
         for url in ("file:///etc/passwd", "http://a:b@host/hook", "https://host/#x", "http://host:99999", "http://host/a b"):
             with self.subTest(url=url), self.assertRaises(TelegramAddonError):
