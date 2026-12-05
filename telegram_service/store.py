@@ -10,6 +10,7 @@ import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -18,6 +19,7 @@ MAX_PENDING_ITEMS = 1000
 MAX_INBOXES = 1000
 MAX_READ_ITEMS = 10
 MAX_CHOICE_MESSAGES = 1000
+MAX_INBOX_WEBHOOKS = 100
 ITEM_TYPE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _INBOX_ID = re.compile(r"^[0-9a-f]{32}$")
 
@@ -621,6 +623,73 @@ class Store:
                 (acknowledged if result.rowcount else not_pending).append(item_id)
             return {"acknowledged": acknowledged, "not_pending": not_pending}
 
+
+    def add_inbox_webhook(self, chat_alias: str, webhook_url: str,
+                          item_type: str | None = None,
+                          repeat_interval_seconds: int = 60) -> dict:
+        if item_type is not None and (not isinstance(item_type, str) or not ITEM_TYPE.fullmatch(item_type)):
+            raise TelegramAddonError("Invalid inbox item type")
+        if type(repeat_interval_seconds) is not int or not 5 <= repeat_interval_seconds <= 86400:
+            raise TelegramAddonError("Webhook repeat interval must be 5-86400 seconds")
+        if (not isinstance(webhook_url, str) or not 1 <= len(webhook_url) <= 2048
+                or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in webhook_url)):
+            raise TelegramAddonError("Invalid webhook URL")
+        try:
+            url = urlsplit(webhook_url)
+            if (url.scheme not in ("http", "https") or not url.hostname
+                    or url.username is not None or url.password is not None
+                    or url.fragment or "\\" in webhook_url
+                    or (url.port is not None and not 1 <= url.port <= 65535)):
+                raise ValueError()
+        except ValueError:
+            raise TelegramAddonError("Webhook URL must be HTTP(S), without userinfo or fragment") from None
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            inbox = self._active_inbox(db, chat_alias)
+            existing = db.execute("""SELECT id FROM inbox_webhooks
+                WHERE inbox_id=? AND item_type IS ? AND webhook_url=?""",
+                (inbox["id"], item_type, webhook_url)).fetchone()
+            if existing:
+                webhook_id = existing["id"]
+                db.execute("UPDATE inbox_webhooks SET repeat_interval_seconds=? WHERE id=?",
+                           (repeat_interval_seconds, webhook_id))
+            else:
+                if db.execute("SELECT COUNT(*) FROM inbox_webhooks").fetchone()[0] >= MAX_INBOX_WEBHOOKS:
+                    raise TelegramAddonError("Inbox webhook capacity reached")
+                webhook_id = uuid.uuid4().hex
+                db.execute("""INSERT INTO inbox_webhooks
+                    (id,inbox_id,item_type,webhook_url,repeat_interval_seconds,created_at)
+                    VALUES(?,?,?,?,?,?)""",
+                    (webhook_id, inbox["id"], item_type, webhook_url, repeat_interval_seconds, now()))
+            return {"webhook_id": webhook_id, "chat_alias": chat_alias, "item_type": item_type,
+                    "webhook_url": webhook_url, "repeat_interval_seconds": repeat_interval_seconds}
+
+    def list_inbox_webhooks(self, chat_alias: str | None = None) -> list[dict]:
+        # Include suspended inboxes for inspection/removal. Pending is true only
+        # while the original inbox binding is active and contains matching work.
+        if chat_alias is not None and (not isinstance(chat_alias, str) or not CHAT_ALIAS.fullmatch(chat_alias)):
+            raise TelegramAddonError("Invalid chat alias")
+        with closing(self.connect()) as db:
+            rows = db.execute(f"""WITH active AS ({self._ACTIVE_INBOXES})
+                SELECT w.id AS webhook_id,d.alias AS chat_alias,w.item_type,w.webhook_url,
+                    w.repeat_interval_seconds,w.created_at,a.id IS NOT NULL AS active,
+                    a.id IS NOT NULL AND EXISTS(
+                        SELECT 1 FROM inbox_items i WHERE i.inbox_id=w.inbox_id
+                        AND (w.item_type IS NULL OR i.item_type=w.item_type)) AS pending
+                FROM inbox_webhooks w JOIN inboxes s ON s.id=w.inbox_id
+                JOIN chat_aliases d ON d.binding_id=s.binding_id
+                LEFT JOIN active a ON a.id=s.id
+                WHERE (? IS NULL OR d.alias=?) ORDER BY w.created_at,w.id""",
+                (None,None,chat_alias,chat_alias)).fetchall()
+            return [{**dict(row), "active": bool(row["active"]), "pending": bool(row["pending"])}
+                    for row in rows]
+
+    def remove_inbox_webhook(self, webhook_id: str) -> dict:
+        if not isinstance(webhook_id, str) or not _INBOX_ID.fullmatch(webhook_id):
+            raise TelegramAddonError("Invalid webhook ID")
+        with closing(self.connect()) as db, db:
+            result = db.execute("DELETE FROM inbox_webhooks WHERE id=?", (webhook_id,))
+            return {"webhook_id": webhook_id, "removed": bool(result.rowcount)}
 
     def discovered_chats(self) -> list[dict]:
         with self.connect() as db:

@@ -1,0 +1,125 @@
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from cryptography.fernet import Fernet
+
+from telegram_service.notifier import InboxNotifier
+from telegram_service.store import Store, TelegramAddonError
+
+
+class InboxWebhookTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "db.sqlite"
+        self.key = Fernet.generate_key().decode()
+        self.store = Store(self.path, self.key)
+        self.store.add_bot("101", "bot", "Bot", "fake-token")
+        for alias, chat_id in (("test", "123"), ("other", "124")):
+            row = self.store.add_chat_alias(alias, "101", chat_id, alias, "private")
+            self.store.set_inbox_enabled(alias, row["binding_id"], True)
+        self.notifier = InboxNotifier(self.store)
+        self.requests = []
+        self.status = 204
+        self.clock = 100
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.handle),
+                                        follow_redirects=False, trust_env=False)
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+
+    def handle(self, request):
+        self.requests.append(request)
+        return httpx.Response(self.status, headers={"Location": "http://other/redirect"})
+
+    def add(self, alias="test", item_type=None, url="http://addon-tasks:8776/hook/token", interval=60):
+        return self.store.add_inbox_webhook(alias, url, item_type, interval)
+
+    def message(self, number, chat="123"):
+        self.store.record_update("101", number, None, {
+            "chat_id": chat, "sender_id": chat, "chat_type": "private",
+            "message_id": number, "message_date": int(time.time()), "text": "hello"})
+
+    async def tick(self, advance=0):
+        self.clock += advance
+        with patch("telegram_service.notifier.time.monotonic", return_value=self.clock):
+            await self.notifier.poll_once(self.client)
+
+    async def test_empty_signal_filter_repeat_and_ack(self):
+        self.add(item_type="text")
+        self.add(item_type="approval", url="http://addon-tasks:8776/approval")
+        await self.tick()
+        self.assertEqual([], self.requests)
+        self.message(1, "124")
+        await self.tick()
+        self.assertEqual([], self.requests)
+        self.message(2)
+        await self.tick()
+        self.assertEqual(1, len(self.requests))
+        self.assertEqual("POST", self.requests[0].method)
+        self.assertEqual(b"", self.requests[0].content)
+        self.assertEqual("/hook/token", self.requests[0].url.path)
+        self.assertEqual(1, len(self.store.read_inbox("test")["items"]))
+        await self.tick(59)
+        self.assertEqual(1, len(self.requests))
+        await self.tick(1)
+        self.assertEqual(2, len(self.requests))
+        self.store.ack_inbox("test", [self.store.read_inbox("test")["items"][0]["id"]])
+        await self.tick(1)
+        self.message(3)
+        await self.tick(1)
+        self.assertEqual(3, len(self.requests))
+
+    async def test_failure_redirect_restart_and_removal(self):
+        w = self.add()
+        self.message(1)
+        self.status = 302
+        await self.tick()
+        self.assertEqual(1, len(self.requests))
+        self.assertEqual("http_error", self.notifier.last_result[w["webhook_id"]]["status"])
+        await self.tick(60)
+        self.assertEqual(2, len(self.requests))
+        self.store = Store(self.path, self.key)
+        self.notifier = InboxNotifier(self.store)
+        await self.tick()
+        self.assertEqual(3, len(self.requests))
+        self.assertTrue(self.store.remove_inbox_webhook(w["webhook_id"])["removed"])
+        self.assertFalse(self.store.remove_inbox_webhook(w["webhook_id"])["removed"])
+        await self.tick(60)
+        self.assertEqual(3, len(self.requests))
+        self.assertEqual(1, len(self.store.read_inbox("test")["items"]))
+
+    async def test_suspend_resume_and_inbox_lifetime(self):
+        w = self.add()
+        self.assertEqual(w["webhook_id"], self.add(interval=5)["webhook_id"])
+        self.assertEqual(5, self.store.list_inbox_webhooks()[0]["repeat_interval_seconds"])
+        self.message(1)
+        self.store.set_chat_alias_enabled("test", False)
+        await self.tick()
+        self.assertEqual([], self.requests)
+        self.assertFalse(self.store.list_inbox_webhooks()[0]["active"])
+        self.store.set_chat_alias_enabled("test", True)
+        await self.tick()
+        self.assertEqual(1, len(self.requests))
+        binding = self.store.get_chat_alias("test")["binding_id"]
+        self.store.set_inbox_enabled("test", binding, False, confirm=True)
+        self.store.set_inbox_enabled("test", binding, True)
+        self.assertEqual([], self.store.list_inbox_webhooks())
+        self.message(2)
+        await self.tick(60)
+        self.assertEqual(1, len(self.requests))
+
+    async def test_validation(self):
+        for url in ("file:///etc/passwd", "http://a:b@host/hook", "https://host/#x", "http://host:99999", "http://host/a b"):
+            with self.subTest(url=url), self.assertRaises(TelegramAddonError):
+                self.add(url=url)
+        with self.assertRaises(TelegramAddonError):
+            self.add(interval=0)
+        with self.assertRaises(TelegramAddonError):
+            self.add(item_type="BAD")
+        with self.assertRaises(TelegramAddonError):
+            self.add(alias="missing")

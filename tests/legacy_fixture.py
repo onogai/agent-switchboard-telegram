@@ -7,6 +7,7 @@ from telegram_service.schema import TABLE_RENAMES, COLUMN_RENAMES, INDEX_RENAMES
 def to_legacy_schema(store):
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        db.execute("DROP TABLE IF EXISTS inbox_webhooks")
         db.execute("ALTER TABLE choice_messages ADD COLUMN responders TEXT NOT NULL DEFAULT '{}'")
         db.execute("ALTER TABLE choice_messages ADD COLUMN policy TEXT NOT NULL DEFAULT 'once'")
         for row in db.execute("""SELECT c.id,c.inbox_id,s.chat_id

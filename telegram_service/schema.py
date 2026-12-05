@@ -119,6 +119,15 @@ CREATE TABLE answered_messages(
 """
 
 
+_WEBHOOK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS inbox_webhooks(
+ id TEXT PRIMARY KEY, inbox_id TEXT NOT NULL REFERENCES inboxes(id) ON DELETE CASCADE,
+ item_type TEXT, webhook_url TEXT NOT NULL, repeat_interval_seconds INTEGER NOT NULL,
+ created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS inbox_webhooks_by_inbox ON inbox_webhooks(inbox_id);
+"""
+
+
 def table_names(db):
     return {r[0] for r in db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
@@ -131,9 +140,10 @@ def initialize_schema(store):
         if "chat_aliases" in tables:
             if not REQUIRED_TABLES <= tables or set(TABLE_RENAMES) & tables:
                 raise RuntimeError("Incomplete or mixed Telegram schema")
+            db.executescript(_WEBHOOK_SCHEMA)
             return
         if not tables:
-            db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "\nCOMMIT;")
+            db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + _WEBHOOK_SCHEMA + "\nCOMMIT;")
             return
         if "destinations" not in tables or set(TABLE_RENAMES.values()) & tables:
             raise RuntimeError("Unrecognized or mixed Telegram schema")
@@ -173,3 +183,6 @@ def initialize_schema(store):
             raise RuntimeError("Telegram schema foreign key check failed")
         if not REQUIRED_TABLES <= table_names(db):
             raise RuntimeError("Incomplete Telegram schema migration")
+        for statement in _WEBHOOK_SCHEMA.strip().split(";"):
+            if statement.strip():
+                db.execute(statement)

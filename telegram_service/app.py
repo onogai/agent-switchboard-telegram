@@ -21,11 +21,13 @@ from starlette.routing import Mount, Route
 
 from .bot_api import BotApiError
 from .receiver import TelegramReceiver
+from .notifier import InboxNotifier
 from .service import TelegramService
 from .store import TelegramAddonError, Store
 
 _service: TelegramService | None = None
 _receiver: TelegramReceiver | None = None
+_notifier: InboxNotifier | None = None
 
 
 def _private_secret(name: str) -> str:
@@ -79,6 +81,14 @@ def get_receiver() -> TelegramReceiver:
     if _receiver is None or _receiver.service is not service:
         _receiver = TelegramReceiver(service)
     return _receiver
+
+
+def get_notifier() -> InboxNotifier:
+    global _notifier
+    store = get_service().store
+    if _notifier is None or _notifier.store is not store:
+        _notifier = InboxNotifier(store)
+    return _notifier
 
 
 async def receiver_loop():
@@ -168,6 +178,36 @@ async def telegram_inbox_ack(item_ids: list[str], chat_alias: str | None = None)
         raise TelegramAddonError("Inbox storage unavailable") from None
 
 
+async def telegram_inbox_add_webhook(chat_alias: str, webhook_url: str,
+                                     item_type: str | None = None,
+                                     repeat_interval_seconds: int = 60) -> dict:
+    """Register an empty POST signal while matching inbox items are pending. Same inbox/type/URL updates the interval. Trusted configuration only; URL can target private services."""
+    try:
+        return await asyncio.to_thread(get_service().store.add_inbox_webhook,
+                                       chat_alias, webhook_url, item_type, repeat_interval_seconds)
+    except (TelegramAddonError, sqlite3.Error) as exc:
+        raise ToolError(str(exc) if isinstance(exc, TelegramAddonError) else "Inbox storage unavailable") from None
+
+
+async def telegram_inbox_list_webhooks(chat_alias: str | None = None) -> dict:
+    """List configured inbox webhooks, including suspended ones and last attempt since startup. URLs may contain private trigger tokens."""
+    try:
+        notifier = get_notifier()
+        webhooks = await asyncio.to_thread(notifier.store.list_inbox_webhooks, chat_alias)
+        return {"webhooks": [{**w, "last_attempt": notifier.last_result.get(w["webhook_id"])}
+                             for w in webhooks]}
+    except (TelegramAddonError, sqlite3.Error) as exc:
+        raise ToolError(str(exc) if isinstance(exc, TelegramAddonError) else "Inbox storage unavailable") from None
+
+
+async def telegram_inbox_remove_webhook(webhook_id: str) -> dict:
+    """Remove an inbox webhook. Does not acknowledge or delete any inbox items. Safe to retry."""
+    try:
+        return await asyncio.to_thread(get_service().store.remove_inbox_webhook, webhook_id)
+    except (TelegramAddonError, sqlite3.Error) as exc:
+        raise ToolError(str(exc) if isinstance(exc, TelegramAddonError) else "Inbox storage unavailable") from None
+
+
 mcp = FastMCP("Telegram")
 mcp.tool(list_chat_aliases, annotations=ToolAnnotations(
     read_only_hint=True, destructive_hint=False, open_world_hint=False))
@@ -178,6 +218,13 @@ mcp.tool(telegram_send_choices, annotations=ToolAnnotations(
 mcp.tool(telegram_inbox_read, annotations=ToolAnnotations(
     read_only_hint=True, destructive_hint=False, open_world_hint=False))
 mcp.tool(telegram_inbox_ack, annotations=ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False))
+
+mcp.tool(telegram_inbox_add_webhook, annotations=ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True))
+mcp.tool(telegram_inbox_list_webhooks, annotations=ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, open_world_hint=False))
+mcp.tool(telegram_inbox_remove_webhook, annotations=ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False))
 
 
@@ -410,16 +457,16 @@ mcp_app = mcp.http_app(path="/")
 async def lifespan(app):
     get_service()  # fail early if token encryption cannot be initialized
     async with mcp_app.lifespan(mcp_app):
-        task = asyncio.create_task(receiver_loop()) if _receiver_enabled() else None
+        tasks = []
+        if _receiver_enabled():
+            tasks.append(asyncio.create_task(receiver_loop()))
+            tasks.append(asyncio.create_task(get_notifier().run(_receiver_gate_open)))
         try:
             yield
         finally:
-            if task is not None:
+            for task in tasks:
                 task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 app = Starlette(routes=[*management_routes, *ui_routes, Mount("/mcp", app=mcp_app)],
