@@ -15,7 +15,7 @@ import telegram_service.app as app
 from telegram_service.bot_api import BotApiError
 from telegram_service.receiver import TelegramReceiver, parse_callback_query
 from telegram_service.service import TelegramService
-from telegram_service.store import TelegramAddonError, Store
+from telegram_service.store import TelegramAddonError, Store, send_request_hash
 
 
 class FakeAPI:
@@ -209,7 +209,7 @@ class InteractiveTests(unittest.TestCase):
         with self.assertRaises(TelegramAddonError):
             self.send("unknown", reference="different")
         self.api.send_failure = None
-        with patch.object(self.store, "finish", side_effect=sqlite3.OperationalError("disk")):
+        with patch.object(self.store, "finish_send", side_effect=sqlite3.OperationalError("disk")):
             with self.assertRaises(sqlite3.OperationalError):
                 self.send("crash")
         self.poll(self.callback(3, 3))
@@ -323,6 +323,35 @@ class InteractiveTests(unittest.TestCase):
             self.assertEqual("y", result["items"][0]["choice_id"])
             self.assertEqual([result["items"][0]["id"]],
                              asyncio.run(app.telegram_inbox_ack([result["items"][0]["id"]], chat_alias=self.inbox))["acknowledged"])
+
+    def test_legacy_per_sender_fingerprint_and_button_survive_rename(self):
+        sent = self.send("old-policy")
+        old_hash = send_request_hash("interactive", self.inbox, {
+            "text": "Choose", "parse_mode": None, "event_type": "approval",
+            "context": "proposal:42",
+            "choices": [{"id": "yes", "label": "Approve"}, {"id": "no", "label": "Reject"}],
+            "policy": "per_sender", "expires_in_seconds": 3600, "sender_ids": ["123"],
+        })
+        to_legacy_schema(self.store)
+        with self.store.connect() as db:
+            db.execute("UPDATE deliveries SET operation='interactive',request_hash=? WHERE id=?",
+                       (old_hash, sent["send_id"]))
+            db.execute("UPDATE interactive_requests SET policy='per_sender' WHERE id=?",
+                       (sent["send_id"],))
+        self.store = Store(self.path, self.key)
+        self.service = TelegramService(self.store, self.api)
+        self.receiver = TelegramReceiver(self.service)
+        retried = self.send("old-policy")
+        self.assertEqual(sent["send_id"], retried["send_id"])
+        self.assertEqual(1, len(self.api.messages))
+        self.poll(self.callback(1), self.callback(2, choice=1))
+        answer = self.read()[0]
+        self.assertEqual(sent["send_id"], answer["choice_message_id"])
+        self.assertEqual("yes", answer["choice_id"])
+        self.assertEqual(1, len(self.read()))
+        self.store.ack_inbox(self.inbox, [answer["id"]])
+        self.poll(self.callback(3))
+        self.assertEqual([], self.read())
 
     def test_t2_grant_and_callback_migration(self):
         # Reconstruct pre-T3 grant schema; existing T2 request retains its
