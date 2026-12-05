@@ -21,7 +21,7 @@ from starlette.routing import Mount, Route
 
 from .bot_api import BotApiError
 from .discovery import ChatDiscovery
-from .service import TelegramDelivery, units
+from .service import TelegramDelivery
 from .store import DeliveryError, Store
 
 _service: TelegramDelivery | None = None
@@ -114,28 +114,6 @@ async def telegram_send(destination: str, text: str, idempotency_key: str | None
             if key not in {"bot_id", "chat_id", "logical_idempotency_key"}}
 
 
-async def telegram_upsert_summary(destination: str, key: str, text: str,
-                                  pin: bool = True, parse_mode: str | None = None) -> dict:
-    """Create/update a daily summary, optionally pinning the existing message."""
-    return await asyncio.to_thread(delivery_service().summary, destination, key, text,
-                                   pin, parse_mode)
-
-
-async def send_telegram(message: str) -> str:
-    """Legacy Gateway-compatible one-message send to a configured default destination."""
-    if not message or not message.strip():
-        raise ValueError("Message must not be empty.")
-    if len(message) > 4096 or units(message) > 4096:
-        raise ValueError("Message must be at most 4096 characters / UTF-16 units.")
-    destination = os.environ.get("TELEGRAM_DEFAULT_DESTINATION", "").strip()
-    if not destination:
-        raise RuntimeError("TELEGRAM_DEFAULT_DESTINATION must refer to an enabled destination.")
-    delivery = await telegram_send(destination, message)
-    if delivery.get("status") != "accepted" or len(delivery.get("message_ids", [])) != 1:
-        raise RuntimeError("Telegram did not confirm a single accepted message.")
-    return f"Telegram message sent (ID: {delivery['message_ids'][0]})."
-
-
 async def telegram_send_interactive(destination: str, text: str, event_type: str,
                                     context: str, choices: list[dict[str, str]],
                                     idempotency_key: str,
@@ -194,10 +172,6 @@ mcp = FastMCP("Telegram Delivery")
 mcp.tool(list_destinations, annotations=ToolAnnotations(
     read_only_hint=True, destructive_hint=False, open_world_hint=False))
 mcp.tool(telegram_send, annotations=ToolAnnotations(
-    read_only_hint=False, destructive_hint=True, open_world_hint=False))
-mcp.tool(telegram_upsert_summary, annotations=ToolAnnotations(
-    read_only_hint=False, destructive_hint=True, open_world_hint=False))
-mcp.tool(send_telegram, annotations=ToolAnnotations(
     read_only_hint=False, destructive_hint=True, open_world_hint=False))
 mcp.tool(telegram_send_interactive, annotations=ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False))
@@ -379,32 +353,6 @@ async def test_send(request):
                                    data["text"], None, data.get("parse_mode"))
 
 
-async def summary_status(request):
-    data = await body(request)
-    if set(data) != {"destination", "key"}:
-        raise DeliveryError("destination and key required")
-    return await asyncio.to_thread(delivery_service().summary_record,
-                                   data["destination"], data["key"])
-
-
-async def summary_permissions(request):
-    data = await body(request)
-    if set(data) != {"destination", "key"}:
-        raise DeliveryError("destination and key required")
-    # Do not probe arbitrary destinations or nonexistent summaries.
-    await asyncio.to_thread(delivery_service().summary_record,
-                            data["destination"], data["key"])
-    return await asyncio.to_thread(delivery_service().pin_capability, data["destination"])
-
-
-async def retry_summary_pin(request):
-    data = await body(request)
-    if set(data) != {"destination", "key", "confirm"} or data["confirm"] is not True:
-        raise DeliveryError("Explicit pin confirmation required")
-    return await asyncio.to_thread(delivery_service().pin_summary,
-                                   data["destination"], data["key"])
-
-
 async def deliveries(request):
     return {"deliveries": await asyncio.to_thread(delivery_service().store.recent, 50)}
 
@@ -433,9 +381,6 @@ management_routes = [
     Route("/internal/destinations/{slug}/rebind", management(rebind_destination), methods=["POST"]),
     Route("/internal/test-send", management(test_send), methods=["POST"]),
     Route("/internal/deliveries", management(deliveries)),
-    Route("/internal/summary/status", management(summary_status), methods=["POST"]),
-    Route("/internal/summary/permissions", management(summary_permissions), methods=["POST"]),
-    Route("/internal/summary/pin", management(retry_summary_pin), methods=["POST"]),
 ]
 
 async def ui_home(request):

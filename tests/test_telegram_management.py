@@ -11,15 +11,12 @@ from cryptography.fernet import Fernet
 
 import telegram_service.app as module
 from telegram_service.service import TelegramDelivery
-from telegram_service.bot_api import BotApiError
 from telegram_service.store import Store
 
 
 class FakeAPI:
     def __init__(self):
         self.messages = []
-        self.pin_error = None
-        self.pin_calls = []
 
     def call(self, token, method, payload=None):
         if method == "getMe":
@@ -30,16 +27,6 @@ class FakeAPI:
         if method == "sendMessage":
             self.messages.append(payload)
             return {"message_id": len(self.messages)}
-        if method == "pinChatMessage":
-            self.pin_calls.append(payload)
-            if self.pin_error:
-                raise self.pin_error
-            return {"message_id": payload["message_id"]}
-        if method == "getChatMember":
-            return {"status": "administrator", "can_pin_messages": False,
-                    "can_edit_messages": True}
-        if method == "editMessageText":
-            return {"message_id": payload["message_id"]}
         raise AssertionError(method)
 
 
@@ -138,49 +125,10 @@ class ManagementContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("news", approval.json()["slug"])
         self.assertEqual(1, len(self.store.destinations(True)))
 
-    async def test_summary_maintenance_admin_only_and_pin_reuses_message(self):
-        self.service.register_bot("secret_token", "Main")
-        self.service.register_destination("news", "111", "-100123", "News")
-        created = self.service.summary("news", "news:2026-11-15", "Summary", pin=False)
-        self.assertEqual("accepted", created["status"])
-        target = {"destination": "news", "key": "news:2026-11-15"}
-        for route in ("status", "permissions"):
-            unauthorized = await self.client.post("/internal/summary/" + route, json=target)
-            self.assertEqual(401, unauthorized.status_code)
-        status = await self.client.post("/internal/summary/status",
-                                        headers=self.auth(), json=target)
-        self.assertEqual(200, status.status_code)
-        self.assertEqual(created["message_id"], status.json()["message_id"])
-        permissions = await self.client.post("/internal/summary/permissions",
-                                             headers=self.auth(), json=target)
-        self.assertEqual(200, permissions.status_code)
-        self.assertEqual("can_edit_messages", permissions.json()["required_right"])
-        missing_confirm = await self.client.post("/internal/summary/pin",
-                                                headers=self.auth(), json=target)
-        self.assertEqual(400, missing_confirm.status_code)
-        self.assertEqual(0, len(self.api.pin_calls))
-        self.api.pin_error = BotApiError("telegram_http_400", error_code=400,
-                                         description="Bad Request: not enough rights")
-        failed = await self.client.post("/internal/summary/pin", headers=self.auth(),
-                                       json={**target, "confirm": True})
-        self.assertEqual(200, failed.status_code)
-        self.assertEqual("partial", failed.json()["status"])
-        self.assertTrue(failed.json()["content_saved"])
-        self.assertEqual(400, failed.json()["error_code"])
-        self.assertIn("not enough rights", failed.json()["description"])
-        self.assertEqual(1, len(self.api.messages))
-        self.api.pin_error = None
-        accepted = await self.client.post("/internal/summary/pin", headers=self.auth(),
-                                         json={**target, "confirm": True})
-        self.assertEqual("accepted", accepted.json()["status"])
-        self.assertEqual(created["message_id"], accepted.json()["message_id"])
-        self.assertEqual(1, len(self.api.messages))
-        self.assertEqual(2, len(self.api.pin_calls))
-        self.assertTrue(self.api.pin_calls[-1]["disable_notification"])
-        again = await self.client.post("/internal/summary/pin", headers=self.auth(),
-                                      json={**target, "confirm": True})
-        self.assertEqual("accepted", again.json()["status"])
-        self.assertEqual(2, len(self.api.pin_calls))
+    async def test_retired_summary_routes_are_not_served(self):
+        for route in ("status", "permissions", "pin"):
+            response = await self.client.post("/internal/summary/" + route, headers=self.auth(), json={})
+            self.assertEqual(404, response.status_code)
 
     async def test_destination_rebind_and_delete_auth_guards(self):
         self.service.register_bot("secret_token", "Main")

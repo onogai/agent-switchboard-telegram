@@ -18,8 +18,6 @@ class FakeBot:
     def __init__(self):
         self.calls = []
         self.fail_on = None
-        self.pin_error = None
-        self.remote_pinned = None
 
     def call(self, token, method, payload=None):
         self.calls.append((token, method, payload))
@@ -28,19 +26,9 @@ class FakeBot:
         if method == "getMe":
             return {"id": 101, "username": "test_bot"}
         if method == "getChat":
-            result = {"id": -10012345, "type": "channel"}
-            if self.remote_pinned is not None:
-                result["pinned_message"] = {"message_id": self.remote_pinned}
-            return result
-        if method == "getChatMember":
-            return {"status": "administrator", "can_pin_messages": True,
-                    "can_edit_messages": True}
+            return {"id": -10012345, "type": "channel"}
         if method == "sendMessage":
             return {"message_id": 50 + sum(c[1] == "sendMessage" for c in self.calls)}
-        if method == "pinChatMessage" and self.pin_error:
-            raise self.pin_error
-        if method in {"editMessageText", "pinChatMessage"}:
-            return {"message_id": payload["message_id"]}
         raise AssertionError(method)
 
 
@@ -95,26 +83,6 @@ class TelegramServiceTests(unittest.TestCase):
         self.assertEqual("accepted", delivery["status"])
         self.assertEqual(2, delivery["parts_sent"])
 
-    def test_pinned_summary_updates_existing_message(self):
-        one = self.service.summary("news", "daily:1", "First")
-        two = self.service.summary("news", "daily:1", "Updated")
-        three = self.service.summary("news", "daily:1", "Updated")
-        self.assertEqual("accepted", one["status"])
-        self.assertEqual(one["message_id"], two["message_id"])
-        self.assertTrue(three["unchanged"])
-        self.assertEqual(1, len([c for c in self.bot.calls if c[1] == "sendMessage"]))
-        self.assertEqual(1, len([c for c in self.bot.calls if c[1] == "pinChatMessage"]))
-
-    def test_summary_pin_rejection_does_not_resend(self):
-        self.bot.fail_on = "pinChatMessage"
-        first = self.service.summary("news", "daily:2", "Summary")
-        self.assertEqual("partial", first["status"])
-        self.assertTrue(first["content_saved"])
-        self.bot.fail_on = None
-        second = self.service.summary("news", "daily:2", "Summary")
-        self.assertEqual("accepted", second["status"])
-        self.assertEqual(1, len([c for c in self.bot.calls if c[1] == "sendMessage"]))
-
     def test_idempotency_survives_process_restart(self):
         result = self.service.send("news", "Hello", "stable-key")
         other = TelegramDelivery(self.store, self.bot)
@@ -140,59 +108,6 @@ class TelegramServiceTests(unittest.TestCase):
         self.assertEqual(record["delivery_id"], outcome["delivery_id"])
         self.assertEqual("unknown", outcome["status"])
         self.assertEqual(0, len([c for c in self.bot.calls if c[1] == "sendMessage"]))
-
-    def test_pin_400_preserves_content_and_retry_reuses_message(self):
-        self.bot.pin_error = BotApiError("telegram_http_400", error_code=400,
-                                         description="Bad Request: not enough rights to pin")
-        first = self.service.summary("news", "news:2026-11-15", "Daily summary", True)
-        self.assertEqual("partial", first["status"])
-        self.assertTrue(first["content_saved"])
-        self.assertEqual("failed", first["pin_status"])
-        self.assertEqual(400, first["error_code"])
-        self.assertIn("not enough rights", first["description"])
-        self.assertEqual(str(first["message_id"]),
-                         self.store.summary("news", "news:2026-11-15")["message_id"])
-        self.bot.pin_error = None
-        retried = self.service.pin_summary("news", "news:2026-11-15")
-        self.assertEqual("accepted", retried["status"])
-        self.assertEqual(first["message_id"], retried["message_id"])
-        self.assertEqual(1, len([x for x in self.bot.calls if x[1] == "sendMessage"]))
-        self.assertEqual(0, len([x for x in self.bot.calls if x[1] == "editMessageText"]))
-        pins = [x for x in self.bot.calls if x[1] == "pinChatMessage"]
-        self.assertEqual(2, len(pins))
-        self.assertTrue(pins[-1][2]["disable_notification"])
-        self.service.pin_summary("news", "news:2026-11-15")
-        self.assertEqual(2, len([x for x in self.bot.calls if x[1] == "pinChatMessage"]))
-
-    def test_edit_pin_failure_keeps_hash_and_avoids_repeat_edit(self):
-        self.service.summary("news", "daily:edited", "Original", pin=False)
-        self.bot.pin_error = BotApiError("telegram_http_400", error_code=400,
-                                         description="Bad Request: missing rights")
-        result = self.service.summary("news", "daily:edited", "Edited", pin=True)
-        self.assertEqual("partial", result["status"])
-        self.assertEqual(1, len([x for x in self.bot.calls if x[1] == "editMessageText"]))
-        self.service.summary("news", "daily:edited", "Edited", pin=True)
-        self.assertEqual(1, len([x for x in self.bot.calls if x[1] == "editMessageText"]))
-        self.assertEqual(1, len([x for x in self.bot.calls if x[1] == "sendMessage"]))
-
-    def test_remote_pinned_message_skips_repin(self):
-        first = self.service.summary("news", "daily:remote", "Summary", pin=False)
-        self.bot.remote_pinned = int(first["message_id"])
-        result = self.service.pin_summary("news", "daily:remote")
-        self.assertEqual("accepted", result["status"])
-        self.assertTrue(result["verified"])
-        self.assertFalse([x for x in self.bot.calls if x[1] == "pinChatMessage"])
-
-    def test_pin_only_rejects_unknown_key(self):
-        with self.assertRaisesRegex(DeliveryError, "Unknown summary"):
-            self.service.pin_summary("news", "unknown")
-        self.assertFalse([x for x in self.bot.calls if x[1] == "sendMessage"])
-
-    def test_pin_permissions_by_chat_type(self):
-        self.assertEqual("can_edit_messages", self.service.pin_capability("news")["required_right"])
-        with self.store.connect() as db:
-            db.execute("UPDATE destinations SET chat_type='group' WHERE slug='news'")
-        self.assertEqual("can_pin_messages", self.service.pin_capability("news")["required_right"])
 
     def test_bot_api_400_preserves_safe_description(self):
         token = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef123456"

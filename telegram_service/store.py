@@ -364,6 +364,7 @@ class Store:
 
     @staticmethod
     def _archive_summaries(db, dest: sqlite3.Row) -> int:
+        # Retired feature: retain historical rows and their physical binding.
         rows = db.execute("SELECT * FROM summaries WHERE destination=?",
                           (dest["slug"],)).fetchall()
         for entry in rows:
@@ -537,21 +538,6 @@ class Store:
         with self.connect() as db:
             return [self._delivery(r) for r in db.execute(
                 "SELECT * FROM deliveries ORDER BY created_at DESC LIMIT ?", (limit,))]
-
-    def summary(self, destination: str, key: str) -> dict | None:
-        with self.connect() as db:
-            row = db.execute("SELECT * FROM summaries WHERE destination=? AND summary_key=?",
-                             (destination, key)).fetchone()
-        return dict(row) if row else None
-
-    def save_summary(self, destination: str, key: str, message_id: str,
-                     content_hash: str, pinned: bool):
-        with self.connect() as db:
-            db.execute("INSERT INTO summaries(destination,summary_key,message_id,content_hash,pinned,updated_at) "
-                       "VALUES(?,?,?,?,?,?) ON CONFLICT(destination,summary_key) DO UPDATE SET "
-                       "message_id=excluded.message_id,content_hash=excluded.content_hash,"
-                       "pinned=excluded.pinned,updated_at=excluded.updated_at",
-                       (destination, key, message_id, content_hash, int(pinned), now()))
 
     # Discovery is private Admin state, never a public MCP allowlist.
     def discovery_offset(self, bot_id: str) -> int | None:
@@ -862,13 +848,3 @@ class Store:
             if not result.rowcount:
                 raise DeliveryError("Unknown discovered chat")
         return {"bot_id": bot_id, "chat_id": chat_id, "ignored": ignored}
-
-    def set_summary_pinned(self, destination: str, key: str) -> dict:
-        """Mark only an existing summary pinned; no new records/messages."""
-        with self.connect() as db:
-            result = db.execute(
-                "UPDATE summaries SET pinned=1,updated_at=? WHERE destination=? AND summary_key=?",
-                (now(), destination, key))
-            if not result.rowcount:
-                raise DeliveryError("Unknown summary")
-        return self.summary(destination, key)

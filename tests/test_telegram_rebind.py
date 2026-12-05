@@ -27,8 +27,6 @@ class FakeTelegram:
         if method == "sendMessage":
             self.next_message += 1
             return {"message_id": self.next_message}
-        if method in ("pinChatMessage", "editMessageText"):
-            return True
         raise AssertionError(method)
 
 
@@ -45,6 +43,11 @@ class DestinationRebindTests(unittest.TestCase):
         self.hub.register_destination("news", "101", "-10012345", "News")
         self.old = self.store.get_destination("news")
 
+    def insert_historical_summary(self, key, message_id):
+        with self.store.connect() as db:
+            db.execute("INSERT INTO summaries VALUES(?,?,?,?,?,?)",
+                       ("news", key, message_id, "historic", 1, "2026-11-15"))
+
     def discover_new(self):
         self.store.record_discovery_update("101", 18, {
             "chat_id": "-10098765", "chat_type": "supergroup",
@@ -52,20 +55,20 @@ class DestinationRebindTests(unittest.TestCase):
 
     def test_rebind_preserves_old_deliveries_and_summaries(self):
         historic = self.hub.send("news", "Digest", "run:2026-11-15")
-        summary = self.hub.summary("news", "news:2026-11-15", "Old summary", pin=True)
-        self.assertEqual("accepted", summary["status"])
+        self.insert_historical_summary("news:2026-11-15", "800")
         self.discover_new()
         moved = self.hub.rebind_destination("news", self.old["binding_id"],
                                              "101", "-10098765", "News")
         self.assertEqual("supergroup", moved["chat_type"])
         self.assertNotEqual(self.old["binding_id"], moved["binding_id"])
-        self.assertIsNone(self.store.summary("news", "news:2026-11-15"))
+        with self.store.connect() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM summaries WHERE destination=?", ("news",)).fetchone())
         with self.store.connect() as db:
             archived = db.execute("SELECT * FROM archived_summaries WHERE binding_id=?",
                                   (self.old["binding_id"],)).fetchone()
             record = db.execute("SELECT * FROM deliveries WHERE id=?",
                                 (historic["delivery_id"],)).fetchone()
-        self.assertEqual(summary["message_id"], archived["message_id"])
+        self.assertEqual("800", archived["message_id"])
         self.assertEqual("-10012345", archived["chat_id"])
         self.assertEqual("-10012345", record["chat_id"])
         self.assertEqual(self.old["binding_id"], record["binding_id"])
@@ -78,16 +81,9 @@ class DestinationRebindTests(unittest.TestCase):
         self.assertEqual("-10098765", new["chat_id"])
         self.assertEqual("run:2026-11-15", new["logical_idempotency_key"])
         self.assertEqual("-10098765", self.telegram.calls[-1][1]["chat_id"])
-        fresh = self.hub.summary("news", "news:2026-11-15", "New summary", pin=True)
-        self.assertEqual("accepted", fresh["status"])
-        self.assertNotEqual(summary["message_id"], fresh["message_id"])
-        self.assertEqual("-10098765", [payload["chat_id"] for name, payload
-                                      in self.telegram.calls if name == "pinChatMessage"][-1])
-        self.assertEqual(summary["message_id"], archived["message_id"])
-
     def test_delete_frees_slug_preserves_history_and_reuse_is_isolated(self):
         delivered = self.hub.send("news", "Old", "same-key")
-        self.hub.summary("news", "summary-key", "Old content", pin=False)
+        self.insert_historical_summary("summary-key", "801")
         outcome = self.hub.delete_destination("news", self.old["binding_id"])
         self.assertEqual(1, outcome["archived_summaries"])
         with self.assertRaisesRegex(DeliveryError, "Unknown destination"):
@@ -97,7 +93,8 @@ class DestinationRebindTests(unittest.TestCase):
         self.assertNotEqual(delivered["delivery_id"], again["delivery_id"])
         self.assertNotEqual(delivered["binding_id"], again["binding_id"])
         self.assertEqual("-10098765", again["chat_id"])
-        self.assertIsNone(self.store.summary("news", "summary-key"))
+        with self.store.connect() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM summaries WHERE destination=?", ("news",)).fetchone())
         self.assertIn(delivered["delivery_id"],
                       [d["delivery_id"] for d in self.store.recent(20)])
 
@@ -168,7 +165,8 @@ class DestinationRebindTests(unittest.TestCase):
 
         restored = Store(legacy, self.key)
         route = restored.get_destination("news")
-        archived = restored.summary("news", "news:2026-11-15")
+        with restored.connect() as db:
+            archived = db.execute("SELECT * FROM summaries WHERE destination=?", ("news",)).fetchone()
         self.assertEqual("800", archived["message_id"])
         self.assertEqual("legacy-delivery", restored.recent(10)[0]["delivery_id"])
         self.assertEqual(route["binding_id"], restored.recent(10)[0]["binding_id"])

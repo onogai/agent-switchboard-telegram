@@ -12,7 +12,6 @@ services:
       TELEGRAM_ENCRYPTION_KEY_FILE: /run/addon-secrets/encryptionkey
       TELEGRAM_ADMIN_TOKEN_FILE: /run/addon-secrets/admintoken
       TELEGRAM_DISCOVERY_GATE_FILE: /data/discovery.enabled
-      TELEGRAM_DEFAULT_DESTINATION: "${TELEGRAM_DEFAULT_DESTINATION:-}"
     volumes:
       - type: bind
         source: "${SWITCHBOARD_ADDON_STATE:?}/database"

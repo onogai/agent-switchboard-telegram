@@ -12,25 +12,6 @@ class RejectCore(importlib.abc.MetaPathFinder):
 
 
 class TelegramBoundaryTests(unittest.TestCase):
-    def test_legacy_send_compatibility_is_single_message_and_never_retries_implicitly(self):
-        import os
-        from unittest.mock import patch
-        import telegram_service.app as module
-
-        received = []
-
-        async def fake_send(destination, text, idempotency_key=None):
-            received.append((destination, text, idempotency_key))
-            return {"status": "accepted", "message_ids": ["12345"]}
-
-        with patch.dict(os.environ, {"TELEGRAM_DEFAULT_DESTINATION": "alerts"}):
-            with patch.object(module, "telegram_send", new=fake_send):
-                self.assertEqual(asyncio.run(module.send_telegram("Test message")),
-                                 "Telegram message sent (ID: 12345).")
-                with self.assertRaises(ValueError):
-                    asyncio.run(module.send_telegram("😀" * 3000))
-        self.assertEqual(received, [("alerts", "Test message", None)])
-
     def test_destination_only_inbound_contract(self):
         from inspect import signature
         from telegram_service.app import (telegram_inbox_read, telegram_inbox_ack,
@@ -54,7 +35,7 @@ class TelegramBoundaryTests(unittest.TestCase):
             from telegram_service.app import mcp
             catalog = asyncio.run(mcp.list_tools())
             self.assertEqual({t.name for t in catalog},
-                             {"list_destinations", "telegram_send", "telegram_upsert_summary", "send_telegram",
+                             {"list_destinations", "telegram_send",
                               "telegram_inbox_read", "telegram_inbox_ack", "telegram_send_interactive"})
             self.assertFalse(any(s == "gateway" or s.startswith("gateway.")
                                  for s in sys.modules))
