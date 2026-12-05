@@ -92,11 +92,11 @@ async def receiver_loop():
 
 
 async def list_chat_aliases() -> dict:
-    """List enabled Telegram chat_aliases preapproved in the private Admin."""
+    """List configured enabled chat aliases and inbox availability."""
     return {"chat_aliases": [
         {"alias": d["alias"], "label": d["label"], "chat_type": d["chat_type"],
          "inbox_enabled": d["inbox_enabled"]}
-        for d in await asyncio.to_thread(get_service().store.chat_aliases, True)
+        for d in await asyncio.to_thread(get_service().store.list_chat_aliases, True)
     ]}
 
 
@@ -126,7 +126,7 @@ async def telegram_send_choices(chat_alias: str, text: str, response_type: str,
             chat_alias, text, response_type, reference, choices, idempotency_key,
             expires_in_seconds, parse_mode, row_layout)
     except sqlite3.Error:
-        raise TelegramAddonError("Interactive delivery storage unavailable; do not blindly resend") from None
+        raise TelegramAddonError("Choice message storage unavailable; do not blindly resend") from None
     return {k: v for k, v in delivery.items()
             if k not in {"bot_id", "chat_id", "idempotency_key"}}
 
@@ -294,7 +294,7 @@ async def delete_inbox(request):
 
 
 async def chat_aliases(request):
-    return {"chat_aliases": await asyncio.to_thread(get_service().store.chat_aliases)}
+    return {"chat_aliases": await asyncio.to_thread(get_service().store.list_chat_aliases)}
 
 
 async def add_chat_alias(request):
@@ -354,7 +354,7 @@ async def test_send(request):
 
 
 async def sends(request):
-    return {"sends": await asyncio.to_thread(get_service().store.recent, 50)}
+    return {"sends": await asyncio.to_thread(get_service().store.recent_sends, 50)}
 
 
 async def health(request):
