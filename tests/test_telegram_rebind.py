@@ -8,8 +8,8 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 
-from telegram_service.service import TelegramDelivery
-from telegram_service.store import Store, DeliveryError
+from telegram_service.service import TelegramService
+from telegram_service.store import Store, TelegramAddonError
 
 
 class FakeTelegram:
@@ -38,10 +38,10 @@ class DestinationRebindTests(unittest.TestCase):
         self.key = Fernet.generate_key().decode()
         self.store = Store(self.path, self.key)
         self.telegram = FakeTelegram()
-        self.hub = TelegramDelivery(self.store, self.telegram)
+        self.hub = TelegramService(self.store, self.telegram)
         self.hub.register_bot("dummy", "Bot")
-        self.hub.register_destination("news", "101", "-10012345", "News")
-        self.old = self.store.get_destination("news")
+        self.hub.register_chat_alias("news", "101", "-10012345", "News")
+        self.old = self.store.get_chat_alias("news")
 
     def insert_historical_summary(self, key, message_id):
         with self.store.connect() as db:
@@ -49,7 +49,7 @@ class DestinationRebindTests(unittest.TestCase):
                        ("news", key, message_id, "historic", 1, "2026-11-15"))
 
     def discover_new(self):
-        self.store.record_discovery_update("101", 18, {
+        self.store.record_update("101", 18, {
             "chat_id": "-10098765", "chat_type": "supergroup",
             "title": "News SG", "source": "membership", "present": True})
 
@@ -57,17 +57,17 @@ class DestinationRebindTests(unittest.TestCase):
         historic = self.hub.send("news", "Digest", "run:2026-11-15")
         self.insert_historical_summary("news:2026-11-15", "800")
         self.discover_new()
-        moved = self.hub.rebind_destination("news", self.old["binding_id"],
+        moved = self.hub.rebind_chat_alias("news", self.old["binding_id"],
                                              "101", "-10098765", "News")
         self.assertEqual("supergroup", moved["chat_type"])
         self.assertNotEqual(self.old["binding_id"], moved["binding_id"])
         with self.store.connect() as db:
-            self.assertIsNone(db.execute("SELECT 1 FROM summaries WHERE destination=?", ("news",)).fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM summaries WHERE chat_alias=?", ("news",)).fetchone())
         with self.store.connect() as db:
             archived = db.execute("SELECT * FROM archived_summaries WHERE binding_id=?",
                                   (self.old["binding_id"],)).fetchone()
-            record = db.execute("SELECT * FROM deliveries WHERE id=?",
-                                (historic["delivery_id"],)).fetchone()
+            record = db.execute("SELECT * FROM sends WHERE id=?",
+                                (historic["send_id"],)).fetchone()
         self.assertEqual("800", archived["message_id"])
         self.assertEqual("-10012345", archived["chat_id"])
         self.assertEqual("-10012345", record["chat_id"])
@@ -76,52 +76,52 @@ class DestinationRebindTests(unittest.TestCase):
         # An identical logical key must NOT reuse the old physical delivery.
         new = self.hub.send("news", "Digest", "run:2026-11-15")
         self.assertEqual("accepted", new["status"])
-        self.assertNotEqual(new["delivery_id"], historic["delivery_id"])
+        self.assertNotEqual(new["send_id"], historic["send_id"])
         self.assertEqual(moved["binding_id"], new["binding_id"])
         self.assertEqual("-10098765", new["chat_id"])
-        self.assertEqual("run:2026-11-15", new["logical_idempotency_key"])
+        self.assertEqual("run:2026-11-15", new["idempotency_key"])
         self.assertEqual("-10098765", self.telegram.calls[-1][1]["chat_id"])
     def test_delete_frees_slug_preserves_history_and_reuse_is_isolated(self):
         delivered = self.hub.send("news", "Old", "same-key")
         self.insert_historical_summary("summary-key", "801")
-        outcome = self.hub.delete_destination("news", self.old["binding_id"])
+        outcome = self.hub.delete_chat_alias("news", self.old["binding_id"])
         self.assertEqual(1, outcome["archived_summaries"])
-        with self.assertRaisesRegex(DeliveryError, "Unknown destination"):
+        with self.assertRaisesRegex(TelegramAddonError, "Unknown chat alias"):
             self.hub.send("news", "Do not send")
-        self.hub.register_destination("news", "101", "-10098765", "News")
+        self.hub.register_chat_alias("news", "101", "-10098765", "News")
         again = self.hub.send("news", "Old", "same-key")
-        self.assertNotEqual(delivered["delivery_id"], again["delivery_id"])
+        self.assertNotEqual(delivered["send_id"], again["send_id"])
         self.assertNotEqual(delivered["binding_id"], again["binding_id"])
         self.assertEqual("-10098765", again["chat_id"])
         with self.store.connect() as db:
-            self.assertIsNone(db.execute("SELECT 1 FROM summaries WHERE destination=?", ("news",)).fetchone())
-        self.assertIn(delivered["delivery_id"],
-                      [d["delivery_id"] for d in self.store.recent(20)])
+            self.assertIsNone(db.execute("SELECT 1 FROM summaries WHERE chat_alias=?", ("news",)).fetchone())
+        self.assertIn(delivered["send_id"],
+                      [d["send_id"] for d in self.store.recent_sends(20)])
 
     def test_rebind_rejects_unapproved_target_and_stale_review(self):
-        with self.assertRaisesRegex(DeliveryError, "discovered"):
-            self.hub.rebind_destination("news", self.old["binding_id"],
+        with self.assertRaisesRegex(TelegramAddonError, "discovered"):
+            self.hub.rebind_chat_alias("news", self.old["binding_id"],
                                         "101", "-10098765", "News")
         self.discover_new()
-        self.hub.rebind_destination("news", self.old["binding_id"],
+        self.hub.rebind_chat_alias("news", self.old["binding_id"],
                                     "101", "-10098765", "News")
-        with self.assertRaisesRegex(DeliveryError, "changed since review"):
-            self.hub.delete_destination("news", self.old["binding_id"])
+        with self.assertRaisesRegex(TelegramAddonError, "changed since review"):
+            self.hub.delete_chat_alias("news", self.old["binding_id"])
 
     def test_cannot_bind_chat_used_by_another_destination(self):
         self.discover_new()
-        self.hub.register_destination("other", "101", "-10098765", "Other")
-        with self.assertRaisesRegex(DeliveryError, "already belongs"):
-            self.hub.rebind_destination("news", self.old["binding_id"],
+        self.hub.register_chat_alias("other", "101", "-10098765", "Other")
+        with self.assertRaisesRegex(TelegramAddonError, "already belongs"):
+            self.hub.rebind_chat_alias("news", self.old["binding_id"],
                                         "101", "-10098765", "News")
         self.assertEqual(self.old["binding_id"],
-                         self.store.get_destination("news")["binding_id"])
+                         self.store.get_chat_alias("news")["binding_id"])
 
     def test_store_reopening_does_not_renamespace_idempotency(self):
         old = self.hub.send("news", "Original", "stable-key")
         restored = Store(self.path, self.key)
-        same = TelegramDelivery(restored, self.telegram).send("news", "Original", "stable-key")
-        self.assertEqual(old["delivery_id"], same["delivery_id"])
+        same = TelegramService(restored, self.telegram).send("news", "Original", "stable-key")
+        self.assertEqual(old["send_id"], same["send_id"])
         self.assertEqual(1, len([name for name, payload in self.telegram.calls
                                  if name == "sendMessage"]))
 
@@ -164,22 +164,22 @@ class DestinationRebindTests(unittest.TestCase):
                        ("news", "news:2026-11-15", "800", "digest", 0, "2026-11-15"))
 
         restored = Store(legacy, self.key)
-        route = restored.get_destination("news")
+        route = restored.get_chat_alias("news")
         with restored.connect() as db:
-            archived = db.execute("SELECT * FROM summaries WHERE destination=?", ("news",)).fetchone()
+            archived = db.execute("SELECT * FROM summaries WHERE chat_alias=?", ("news",)).fetchone()
         self.assertEqual("800", archived["message_id"])
-        self.assertEqual("legacy-delivery", restored.recent(10)[0]["delivery_id"])
-        self.assertEqual(route["binding_id"], restored.recent(10)[0]["binding_id"])
-        self.assertEqual("-10012345", restored.recent(10)[0]["chat_id"])
-        self.assertEqual("stable-key", restored.recent(10)[0]["logical_idempotency_key"])
+        self.assertEqual("legacy-delivery", restored.recent_sends(10)[0]["send_id"])
+        self.assertEqual(route["binding_id"], restored.recent_sends(10)[0]["binding_id"])
+        self.assertEqual("-10012345", restored.recent_sends(10)[0]["chat_id"])
+        self.assertEqual("stable-key", restored.recent_sends(10)[0]["idempotency_key"])
         # Reopening cannot change the legacy binding or remap idempotency.
         again = Store(legacy, self.key)
         self.assertEqual(route["binding_id"],
-                         again.get_destination("news")["binding_id"])
-        old_result = TelegramDelivery(again, self.telegram).send(
+                         again.get_chat_alias("news")["binding_id"])
+        old_result = TelegramService(again, self.telegram).send(
             "news", "Old", "stable-key")
-        self.assertEqual("legacy-delivery", old_result["delivery_id"])
-        again.delete_destination("news", route["binding_id"])
+        self.assertEqual("legacy-delivery", old_result["send_id"])
+        again.delete_chat_alias("news", route["binding_id"])
         with again.connect() as db:
             legacy_archive = db.execute(
                 "SELECT * FROM archived_summaries WHERE binding_id=?",

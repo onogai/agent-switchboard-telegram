@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from telegram_service.store import Store
+from telegram_service.schema import TABLE_RENAMES, COLUMN_RENAMES
 
 # Existing columns are retained byte-for-byte except these explicit migrations:
 # historical idempotency_key becomes binding-scoped; new columns are added.
@@ -31,6 +32,7 @@ EXCLUDED_LEGACY_COLUMNS = {
     "deliveries": {"idempotency_key", "binding_id", "bot_id", "chat_id",
                    "logical_idempotency_key"},
     "destinations": {"binding_id"},
+    "interactive_requests": {"responders", "policy"},
 }
 
 
@@ -42,7 +44,10 @@ def tables(db: sqlite3.Connection) -> set[str]:
 def fingerprint(db: sqlite3.Connection, table: str, columns: list[str]) -> str:
     if not columns:
         return ""
-    quoted = ", ".join('"' + col.replace('"', '""') + '"' for col in columns)
+    quoted = ", ".join(
+        "CASE operation WHEN 'interactive' THEN 'choices' ELSE operation END"
+        if table == "deliveries" and col == "operation"
+        else '"' + col.replace('"', '""') + '"' for col in columns)
     rows = [json.dumps(tuple(row), ensure_ascii=False, separators=(",", ":"), default=str)
             for row in db.execute(f'SELECT {quoted} FROM "{table}"')]
     payload = "\n".join(sorted(rows))
@@ -84,7 +89,8 @@ def audit(source: Path, encryption_key: str) -> dict[str, int]:
         with sqlite3.connect(copy) as baseline:
             verify_integrity(baseline)
             original_tables = tables(baseline)
-            if not {"bots", "destinations", "deliveries", "summaries"} <= original_tables:
+            if not ({"bots", "destinations", "deliveries", "summaries"} <= original_tables
+                    or {"bots", "chat_aliases", "sends", "summaries"} <= original_tables):
                 raise RuntimeError("Input does not have the expected Telegram tables")
             counts = {}
             columns = {}
@@ -105,20 +111,23 @@ def audit(source: Path, encryption_key: str) -> dict[str, int]:
                 except (InvalidToken, ValueError, AttributeError):
                     raise RuntimeError("Stored Telegram bot credential cannot be decrypted") from None
 
-        # Store.initialize applies the current add-only migrations to COPY only.
+        # Store.initialize applies the current migrations to COPY only.
         Store(copy, encryption_key)
         with sqlite3.connect(copy) as migrated:
             verify_integrity(migrated)
             new_tables = tables(migrated)
             for table in original_tables:
-                if table not in new_tables:
+                renamed_table = TABLE_RENAMES.get(table, table)
+                if renamed_table not in new_tables:
                     raise RuntimeError("Migration dropped a source table")
-                count = migrated.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                count = migrated.execute(f'SELECT COUNT(*) FROM "{renamed_table}"').fetchone()[0]
                 if count != counts[table]:
                     raise RuntimeError("Migration changed existing row counts")
                 legacy_fields = [col for col in columns[table]
                                  if col not in EXCLUDED_LEGACY_COLUMNS.get(table, set())]
-                if fingerprint(migrated, table, legacy_fields) != checksums[table]:
+                renames = COLUMN_RENAMES.get(table, {}) if "destinations" in original_tables else {}
+                renamed_fields = [renames.get(col, col) for col in legacy_fields]
+                if fingerprint(migrated, renamed_table, renamed_fields) != checksums[table]:
                     raise RuntimeError("Migration modified protected legacy fields")
             # Report ONLY row counts, never bot tokens, physical chat IDs or keys.
             return {table: counts[table] for table in sorted(counts)}

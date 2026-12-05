@@ -6,9 +6,9 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 
-from telegram_service.formatting import split_html, format_parts, units
-from telegram_service.service import TelegramDelivery
-from telegram_service.store import Store, DeliveryError
+from telegram_service.formatting import split_html, format_parts, utf16_units
+from telegram_service.service import TelegramService
+from telegram_service.store import Store, TelegramAddonError
 from telegram_service.app import telegram_send
 import telegram_service.app as app_module
 
@@ -34,9 +34,9 @@ class FormattingTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.bot = FakeBot()
         self.store = Store(Path(tmp.name) / "telegram.sqlite3", Fernet.generate_key().decode())
-        self.service = TelegramDelivery(self.store, self.bot)
+        self.service = TelegramService(self.store, self.bot)
         self.service.register_bot("secret_token", "Main")
-        self.service.register_destination("news", "101", "-10012345", "News")
+        self.service.register_chat_alias("news", "101", "-10012345", "News")
 
     def calls(self, method):
         return [c[1] for c in self.bot.calls if c[0] == method]
@@ -53,7 +53,7 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertEqual(1, len(self.calls("sendMessage")))
         self.assertEqual("HTML", self.calls("sendMessage")[0]["parse_mode"])
-        with self.assertRaisesRegex(DeliveryError, "Idempotency"):
+        with self.assertRaisesRegex(TelegramAddonError, "Idempotency"):
             self.service.send("news", text, "same-key")
 
     def test_long_html_keeps_valid_balanced_tags(self):
@@ -61,7 +61,7 @@ class FormattingTests(unittest.TestCase):
         parts = split_html(text)
         self.assertEqual(2, len(parts))
         self.assertTrue(all(p.startswith("<b><a") and p.endswith("</a></b>") for p in parts))
-        self.assertTrue(all(units("😀" * (p.count("😀"))) <= 4096 for p in parts))
+        self.assertTrue(all(utf16_units("😀" * (p.count("😀"))) <= 4096 for p in parts))
         sent = self.service.send("news", text, parse_mode="HTML")
         self.assertEqual("accepted", sent["status"])
         self.assertEqual(2, sent["parts_sent"])
@@ -83,7 +83,7 @@ class FormattingTests(unittest.TestCase):
             ("<b></b>", "HTML"),
         ]:
             with self.subTest(bad=bad, mode=mode):
-                with self.assertRaises(DeliveryError):
+                with self.assertRaises(TelegramAddonError):
                     self.service.send("news", bad, parse_mode=mode)
         self.assertEqual([], self.calls("sendMessage"))
 

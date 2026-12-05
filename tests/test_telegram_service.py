@@ -6,12 +6,13 @@ import urllib.error
 from unittest.mock import patch
 import unittest
 from pathlib import Path
+from legacy_fixture import to_legacy_schema
 
 from cryptography.fernet import Fernet
 
 from telegram_service.bot_api import BotApi, BotApiError
-from telegram_service.service import TelegramDelivery, split_text
-from telegram_service.store import DeliveryError, Store
+from telegram_service.service import TelegramService, split_text
+from telegram_service.store import TelegramAddonError, Store
 
 
 class FakeBot:
@@ -40,21 +41,21 @@ class TelegramServiceTests(unittest.TestCase):
         self.bot = FakeBot()
         self._key = Fernet.generate_key().decode()
         self.store = Store(self.path, self._key)
-        self.service = TelegramDelivery(self.store, self.bot)
+        self.service = TelegramService(self.store, self.bot)
         self.service.register_bot("secret_token", "Main bot")
-        self.service.register_destination("news", "101", "-10012345", "News")
+        self.service.register_chat_alias("news", "101", "-10012345", "News")
 
     def test_list_tokens_private_and_database_encrypted(self):
         self.assertNotIn("secret_token", self.path.read_bytes().decode("utf-8", "ignore"))
         self.assertNotIn("secret_token", str(self.store.list_bots()))
-        self.assertNotIn("secret_token", str(self.store.destinations()))
-        self.assertEqual(["news"], [d["slug"] for d in self.store.destinations(True)])
+        self.assertNotIn("secret_token", str(self.store.list_chat_aliases()))
+        self.assertEqual(["news"], [d["alias"] for d in self.store.list_chat_aliases(True)])
 
     def test_active_allowlist_and_no_fallback(self):
-        with self.assertRaisesRegex(DeliveryError, "Unknown destination"):
+        with self.assertRaisesRegex(TelegramAddonError, "Unknown chat alias"):
             self.service.send("-10099999", "nope")
-        self.store.set_destination("news", False)
-        with self.assertRaisesRegex(DeliveryError, "disabled"):
+        self.store.set_chat_alias_enabled("news", False)
+        with self.assertRaisesRegex(TelegramAddonError, "disabled"):
             self.service.send("news", "nope")
         self.assertEqual(0, len([c for c in self.bot.calls if c[1] == "sendMessage"]))
 
@@ -64,7 +65,7 @@ class TelegramServiceTests(unittest.TestCase):
         self.assertEqual("accepted", first["status"])
         self.assertEqual(first, second)
         self.assertEqual(1, len([c for c in self.bot.calls if c[1] == "sendMessage"]))
-        with self.assertRaisesRegex(DeliveryError, "Idempotency"):
+        with self.assertRaisesRegex(TelegramAddonError, "Idempotency"):
             self.service.send("news", "Different", "task:1:news")
 
     def test_timeout_unknown_is_not_retried(self):
@@ -85,14 +86,14 @@ class TelegramServiceTests(unittest.TestCase):
 
     def test_idempotency_survives_process_restart(self):
         result = self.service.send("news", "Hello", "stable-key")
-        other = TelegramDelivery(self.store, self.bot)
+        other = TelegramService(self.store, self.bot)
         self.assertEqual(result, other.send("news", "Hello", "stable-key"))
         self.assertEqual(1, len([c for c in self.bot.calls if c[1] == "sendMessage"]))
 
     def test_mutated_bot_fails_closed(self):
         self.store.set_bot("101", False)
-        self.assertFalse(self.store.destinations(True))
-        with self.assertRaisesRegex(DeliveryError, "disabled"):
+        self.assertFalse(self.store.list_chat_aliases(True))
+        with self.assertRaisesRegex(TelegramAddonError, "disabled"):
             self.service.send("news", "message")
 
     def test_rejected_message_does_not_fallback(self):
@@ -102,10 +103,10 @@ class TelegramServiceTests(unittest.TestCase):
         self.assertEqual(0, result["parts_sent"])
 
     def test_abandoned_attempt_is_not_resubmitted(self):
-        record, first = self.store.begin("news", "send", {"text": "Hello"}, "crash-key")
+        record, first = self.store.begin_send("news", "send", {"text": "Hello"}, "crash-key")
         self.assertTrue(first)
         outcome = self.service.send("news", "Hello", "crash-key")
-        self.assertEqual(record["delivery_id"], outcome["delivery_id"])
+        self.assertEqual(record["send_id"], outcome["send_id"])
         self.assertEqual("unknown", outcome["status"])
         self.assertEqual(0, len([c for c in self.bot.calls if c[1] == "sendMessage"]))
 
@@ -125,6 +126,7 @@ class TelegramServiceTests(unittest.TestCase):
         self.assertNotIn(token, str(ctx.exception))
 
     def test_existing_sqlite_migrates_diagnostic_columns(self):
+        to_legacy_schema(self.store)
         with self.store.connect() as db:
             db.execute("DROP TABLE deliveries")
             db.execute("""CREATE TABLE deliveries (
@@ -135,7 +137,7 @@ class TelegramServiceTests(unittest.TestCase):
                 error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
         restored = Store(self.path, self._key)
         with restored.connect() as db:
-            columns = {row["name"] for row in db.execute("PRAGMA table_info(deliveries)")}
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(sends)")}
         self.assertIn("error_description", columns)
         self.assertIn("telegram_error_code", columns)
 
@@ -161,15 +163,15 @@ class TelegramMcpErrorTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             bot = FakeBot()
-            service = TelegramDelivery(
+            service = TelegramService(
                 Store(Path(tmp) / "telegram.sqlite3", Fernet.generate_key().decode()), bot)
             service.register_bot("secret_token", "Main bot")
-            service.register_destination("news", "101", "-10012345", "News")
+            service.register_chat_alias("news", "101", "-10012345", "News")
             with patch.object(app, "_service", service):
                 async with Client(app.mcp) as client:
                     result = await client.call_tool(
                         "telegram_send",
-                        {"destination": "news", "text": "Hello<br>World", "parse_mode": "HTML"},
+                        {"chat_alias": "news", "text": "Hello<br>World", "parse_mode": "HTML"},
                         raise_on_error=False)
                     self.assertTrue(result.is_error)
                     self.assertIn("Unsupported Telegram HTML tag: br", result.content[0].text)
@@ -178,7 +180,7 @@ class TelegramMcpErrorTests(unittest.IsolatedAsyncioTestCase):
 
                     accepted = await client.call_tool(
                         "telegram_send",
-                        {"destination": "news", "text": "<b>Hello</b>", "parse_mode": "HTML"})
+                        {"chat_alias": "news", "text": "<b>Hello</b>", "parse_mode": "HTML"})
                     self.assertFalse(accepted.is_error)
                     self.assertEqual(1, len([c for c in bot.calls if c[1] == "sendMessage"]))
 

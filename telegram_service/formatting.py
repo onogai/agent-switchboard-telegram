@@ -4,7 +4,7 @@ from __future__ import annotations
 from html import escape
 from html.parser import HTMLParser
 
-from .store import DeliveryError
+from .store import TelegramAddonError
 
 MAX_UNITS = 16384
 PART_UNITS = 4096
@@ -17,18 +17,18 @@ _TAGS = {
 }
 
 
-def units(text: str) -> int:
+def utf16_units(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
 def split_text(text: str) -> list[str]:
-    if not isinstance(text, str) or not text.strip() or units(text) > MAX_UNITS:
-        raise DeliveryError("Message must be nonempty and at most 16384 UTF-16 units")
+    if not isinstance(text, str) or not text.strip() or utf16_units(text) > MAX_UNITS:
+        raise TelegramAddonError("Message must be nonempty and at most 16384 UTF-16 units")
     parts = []
     current = []
     size = 0
     for char in text:
-        width = units(char)
+        width = utf16_units(char)
         if size + width > PART_UNITS:
             parts.append("".join(current))
             current, size = [], 0
@@ -66,28 +66,28 @@ class _TelegramHtmlSplitter(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag not in _TAGS or (tag == "span" and attrs != [("class", "tg-spoiler")]):
-            raise DeliveryError(f"Unsupported Telegram HTML tag: {tag}")
+            raise TelegramAddonError(f"Unsupported Telegram HTML tag: {tag}")
         opener = self.get_starttag_text()
         self.current.append(opener)
         self.stack.append((tag, opener))
 
     def handle_endtag(self, tag):
         if not self.stack or self.stack[-1][0] != tag:
-            raise DeliveryError("Unbalanced Telegram HTML tags")
+            raise TelegramAddonError("Unbalanced Telegram HTML tags")
         self.stack.pop()
         self.current.append(f"</{tag}>")
 
     def handle_startendtag(self, tag, attrs):
-        raise DeliveryError("Self-closing Telegram HTML tags are unsupported")
+        raise TelegramAddonError("Self-closing Telegram HTML tags are unsupported")
 
     def handle_comment(self, data):
-        raise DeliveryError("HTML comments are unsupported")
+        raise TelegramAddonError("HTML comments are unsupported")
 
     def handle_decl(self, decl):
-        raise DeliveryError("HTML declarations are unsupported")
+        raise TelegramAddonError("HTML declarations are unsupported")
 
     def handle_pi(self, data):
-        raise DeliveryError("HTML processing instructions are unsupported")
+        raise TelegramAddonError("HTML processing instructions are unsupported")
 
     def handle_data(self, data):
         if data.strip():
@@ -95,7 +95,7 @@ class _TelegramHtmlSplitter(HTMLParser):
         for char in data:
             width = 2 if ord(char) > 0xFFFF else 1
             if self.total_units + width > self.max_units:
-                raise DeliveryError(f"Telegram HTML exceeds {self.max_units} rendered UTF-16 units")
+                raise TelegramAddonError(f"Telegram HTML exceeds {self.max_units} rendered UTF-16 units")
             if self.part_units + width > PART_UNITS:
                 self._flush()
             self.current.append(escape(char, quote=False))
@@ -105,9 +105,9 @@ class _TelegramHtmlSplitter(HTMLParser):
     def finish(self) -> list[str]:
         self.close()
         if self.stack:
-            raise DeliveryError("Unbalanced Telegram HTML tags")
+            raise TelegramAddonError("Unbalanced Telegram HTML tags")
         if not self.has_content:
-            raise DeliveryError("Telegram HTML message must contain nonempty text")
+            raise TelegramAddonError("Telegram HTML message must contain nonempty text")
         if self.part_units:
             self.parts.append("".join(self.current))
         return self.parts
@@ -115,7 +115,7 @@ class _TelegramHtmlSplitter(HTMLParser):
 
 def split_html(text: str, max_units: int = MAX_UNITS) -> list[str]:
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_HTML_SOURCE:
-        raise DeliveryError("Invalid or oversized Telegram HTML source")
+        raise TelegramAddonError("Invalid or oversized Telegram HTML source")
     parser = _TelegramHtmlSplitter(max_units)
     parser.feed(text)
     return parser.finish()
@@ -126,5 +126,5 @@ def format_parts(text: str, parse_mode: str | None = None,
     if parse_mode is None:
         return split_text(text)
     if parse_mode != "HTML":
-        raise DeliveryError("parse_mode must be HTML or omitted")
+        raise TelegramAddonError("parse_mode must be HTML or omitted")
     return split_html(text, max_units=max_units)

@@ -25,25 +25,25 @@ dialog{border:1px solid var(--line);background:var(--card);color:var(--ink);bord
 <body>
 <main>
 <header>
-  <div><h1 data-i18n>Telegram Delivery</h1><p class="muted" data-i18n>Bots, allowed routes and delivery activity</p></div>
+  <div><h1 data-i18n>Telegram</h1><p class="muted" data-i18n>Bots, chat aliases and send history</p></div>
   <div class="header-actions"><span id="connection" class="status">Connecting…</span><button id="refresh" data-i18n>Refresh</button></div>
 </header>
 <div id="notice" class="notice" role="status"></div>
-<div class="metrics" id="metrics"><div class="metric"><strong>—</strong><span data-i18n>Bots</span></div><div class="metric"><strong>—</strong><span data-i18n>Routes</span></div><div class="metric"><strong>—</strong><span data-i18n>Discovered chats</span></div><div class="metric"><strong>—</strong><span data-i18n>Recent deliveries</span></div></div>
+<div class="metrics" id="metrics"><div class="metric"><strong>—</strong><span data-i18n>Bots</span></div><div class="metric"><strong>—</strong><span data-i18n>Chat aliases</span></div><div class="metric"><strong>—</strong><span data-i18n>Discovered chats</span></div><div class="metric"><strong>—</strong><span data-i18n>Recent sends</span></div></div>
 <nav class="tabs" aria-label="Telegram sections">
-<button data-tab="routes" aria-selected="true" data-i18n>Chats &amp; routes</button><button data-tab="bots" aria-selected="false" data-i18n>Bots</button><button data-tab="activity" aria-selected="false" data-i18n>Activity</button>
+<button data-tab="aliases" aria-selected="true" data-i18n>Chat aliases</button><button data-tab="bots" aria-selected="false" data-i18n>Bots</button><button data-tab="activity" aria-selected="false" data-i18n>Activity</button>
 </nav>
-<section id="panel-routes" class="panel active"><div class="layout">
-  <div class="card"><div class="card-head"><div><h2 data-i18n>Allowed routes</h2><small data-i18n>Only approved destinations can receive messages</small></div></div><div id="routes"></div></div>
+<section id="panel-aliases" class="panel active"><div class="layout">
+  <div class="card"><div class="card-head"><div><h2 data-i18n>Configured chat aliases</h2><small data-i18n>Send and receive through configured chat aliases</small></div></div><div id="aliases"></div></div>
   <div>
     <div class="card"><div class="card-head"><h2 data-i18n>Discovered chats</h2></div><div id="discovered"></div></div>
-    <div class="card" style="margin-top:14px"><div class="card-head"><h2 data-i18n>Add a route</h2></div><div class="card-body">
-      <form id="route-form" class="form-grid"><div class="form-grid two">
-      <div><label for="route-slug" data-i18n>Slug</label><input id="route-slug" name="slug" pattern="[a-z0-9_-]+" placeholder="news" required></div>
-      <div><label for="route-label" data-i18n>Label</label><input id="route-label" name="label" placeholder="News" required></div>
-      <div><label for="route-bot" data-i18n>Bot</label><select id="route-bot" name="bot_id" required></select></div>
-      <div><label for="route-chat" data-i18n>Chat ID</label><input id="route-chat" name="chat_id" placeholder="-100…" required></div>
-      </div><button class="primary" type="submit" data-i18n>Add route</button></form>
+    <div class="card" style="margin-top:14px"><div class="card-head"><h2 data-i18n>Add a chat alias</h2></div><div class="card-body">
+      <form id="alias-form" class="form-grid"><div class="form-grid two">
+      <div><label for="alias-name" data-i18n>Alias</label><input id="alias-name" name="alias" pattern="[a-z0-9_-]+" placeholder="news" required></div>
+      <div><label for="alias-label" data-i18n>Label</label><input id="alias-label" name="label" placeholder="News" required></div>
+      <div><label for="alias-bot" data-i18n>Bot</label><select id="alias-bot" name="bot_id" required></select></div>
+      <div><label for="alias-chat" data-i18n>Chat ID</label><input id="alias-chat" name="chat_id" placeholder="-100…" required></div>
+      </div><button class="primary" type="submit" data-i18n>Add chat alias</button></form>
     </div></div>
   </div>
 </div></section>
@@ -52,13 +52,13 @@ dialog{border:1px solid var(--line);background:var(--card);color:var(--ink);bord
   <div class="card"><div class="card-head"><h2 data-i18n>Add bot</h2></div><div class="card-body">
     <form id="bot-form" class="form-grid"><div><label for="bot-label" data-i18n>Label</label><input id="bot-label" name="label" required placeholder="Main bot" data-i18n-placeholder="Main bot"></div>
     <div><label for="bot-token" data-i18n>Bot token</label><input id="bot-token" name="token" type="password" autocomplete="off" required placeholder="From BotFather" data-i18n-placeholder="From BotFather"></div>
-    <p class="muted" data-i18n>The token is stored by Telegram Delivery; never displayed again.</p><button class="primary" data-i18n>Add bot</button></form>
+    <p class="muted" data-i18n>The token is stored by Telegram; never displayed again.</p><button class="primary" data-i18n>Add bot</button></form>
   </div></div>
 </div></section>
-<section id="panel-activity" class="panel"><div class="card"><div class="card-head"><h2 data-i18n>Recent deliveries</h2></div><div id="activity"></div></div></section>
+<section id="panel-activity" class="panel"><div class="card"><div class="card-head"><h2 data-i18n>Recent sends</h2></div><div id="activity"></div></div></section>
 <dialog id="send-dialog"><form id="send-form" class="form-grid">
-  <h2 data-i18n>Send a test message</h2><p class="muted"><span data-i18n>Destination:</span> <strong id="send-target"></strong></p>
-  <input type="hidden" name="destination" id="send-destination">
+  <h2 data-i18n>Send a test message</h2><p class="muted"><span data-i18n>Chat alias:</span> <strong id="send-target"></strong></p>
+  <input type="hidden" name="chat_alias" id="send-chat-alias">
   <div><label for="send-text" data-i18n>Message</label><textarea id="send-text" name="text" required maxlength="4096"></textarea></div>
   <div class="dialog-actions"><button type="button" id="send-cancel" data-i18n>Cancel</button><button class="primary" data-i18n>Send message</button></div>
 </form></dialog>
@@ -76,9 +76,9 @@ try {
   if (stored === 'uk' || stored === 'es-ES') locale = stored;
 } catch { /* browser storage may be disabled */ }
 document.documentElement.lang = locale === 'uk' ? 'uk' : locale === 'es-ES' ? 'es-ES' : 'en';
-const catalogs = {"uk":{"Telegram Delivery":"Telegram — доставка","Bots, allowed routes and delivery activity":"Боти, дозволені маршрути та історія доставки","Refresh":"Оновити","Bots":"Боти","Routes":"Маршрути","Discovered chats":"Виявлені чати","Recent deliveries":"Останні доставки","Chats & routes":"Чати й маршрути","Activity":"Активність","Allowed routes":"Дозволені маршрути","Only approved destinations can receive messages":"Повідомлення можна надсилати лише до схвалених адресатів","Add a route":"Додати маршрут","Slug":"Ідентифікатор","Label":"Назва","Bot":"Бот","Chat ID":"ID чату","Add route":"Додати маршрут","Configured bots":"Налаштовані боти","Add bot":"Додати бота","Bot token":"Токен бота","The token is stored by Telegram Delivery; never displayed again.":"Токен зберігається в Telegram Delivery і більше не відображатиметься.","Send a test message":"Надіслати тестове повідомлення","Destination:":"Адресат:","Message":"Повідомлення","Cancel":"Скасувати","Send message":"Надіслати повідомлення","Main bot":"Основний бот","From BotFather":"Від BotFather","Connecting…":"Підключення…","Connected":"Підключено","Unavailable":"Недоступно","Active routes":"Активні маршрути","No allowed routes configured":"Дозволених маршрутів ще немає","Enabled":"Увімкнено","Disabled":"Вимкнено","On":"Увімкнено","Off":"Вимкнено","Enable":"Увімкнути","Disable":"Вимкнути","Test":"Тест","Remove":"Видалити","No discovered chats yet":"Виявлених чатів поки немає","Ignored":"Ігнорується","Approve":"Схвалити","Restore":"Відновити","Ignore":"Ігнорувати","No bots configured":"Ботів ще немає","Select bot":"Вибрати бота","No deliveries recorded yet":"Доставок поки немає","chat":"чат","Could not load Telegram: ":"Не вдалося завантажити Telegram: ","Test message sent":"Тестове повідомлення надіслано","Bot added":"Бота додано","Route added":"Маршрут додано","Bot updated":"Бота оновлено","Route updated":"Маршрут оновлено","Chat updated":"Чат оновлено","Chat approved":"Чат схвалено","Route removal checked":"Перевірку видалення маршруту завершено","Send this message to":"Надіслати повідомлення до","Route slug (lowercase)":"Ідентифікатор маршруту (малими літерами)","Route label":"Назва маршруту","Remove route":"Видалити маршрут","Existing Telegram messages will not be deleted.":"Наявні повідомлення Telegram не буде видалено.","This affects":"Це стосується","deliveries and":"доставок і","summaries. Continue?":"зведень. Продовжити?"},"es-ES":{"Telegram Delivery":"Entrega de Telegram","Bots, allowed routes and delivery activity":"Bots, destinos permitidos e historial de entregas","Refresh":"Actualizar","Bots":"Bots","Routes":"Rutas","Discovered chats":"Chats detectados","Recent deliveries":"Envíos recientes","Chats & routes":"Chats y rutas","Activity":"Actividad","Allowed routes":"Rutas permitidas","Only approved destinations can receive messages":"Solo se pueden enviar mensajes a destinos aprobados","Add a route":"Añadir ruta","Slug":"Identificador","Label":"Nombre","Bot":"Bot","Chat ID":"ID del chat","Add route":"Añadir ruta","Configured bots":"Bots configurados","Add bot":"Añadir bot","Bot token":"Token del bot","The token is stored by Telegram Delivery; never displayed again.":"El token se guarda en Telegram Delivery y no volverá a mostrarse.","Send a test message":"Enviar mensaje de prueba","Destination:":"Destino:","Message":"Mensaje","Cancel":"Cancelar","Send message":"Enviar mensaje","Main bot":"Bot principal","From BotFather":"De BotFather","Connecting…":"Conectando…","Connected":"Conectado","Unavailable":"No disponible","Active routes":"Rutas activas","No allowed routes configured":"Todavía no hay rutas permitidas","Enabled":"Activado","Disabled":"Desactivado","On":"Activado","Off":"Desactivado","Enable":"Activar","Disable":"Desactivar","Test":"Probar","Remove":"Eliminar","No discovered chats yet":"Todavía no hay chats detectados","Ignored":"Ignorado","Approve":"Aprobar","Restore":"Restaurar","Ignore":"Ignorar","No bots configured":"Todavía no hay bots configurados","Select bot":"Seleccionar bot","No deliveries recorded yet":"Todavía no hay envíos registrados","chat":"chat","Could not load Telegram: ":"No se pudo cargar Telegram: ","Test message sent":"Mensaje de prueba enviado","Bot added":"Bot añadido","Route added":"Ruta añadida","Bot updated":"Bot actualizado","Route updated":"Ruta actualizada","Chat updated":"Chat actualizado","Chat approved":"Chat aprobado","Route removal checked":"Comprobación de eliminación finalizada","Send this message to":"¿Enviar este mensaje a","Route slug (lowercase)":"Identificador de ruta (minúsculas)","Route label":"Nombre de la ruta","Remove route":"Eliminar ruta","Existing Telegram messages will not be deleted.":"Los mensajes existentes en Telegram no se eliminarán.","This affects":"Esto afecta a","deliveries and":"envíos y","summaries. Continue?":"resúmenes. ¿Continuar?"}};
-Object.assign(catalogs.uk, {"Inbound":"Вхідні","Enable inbound":"Увімкнути вхідні","Disable inbound":"Вимкнути вхідні","Inbound updated":"Вхідні оновлено","Pending inbound events":"Необроблені вхідні події","All pending inbound events will be discarded, including new arrivals. Continue?":"Усі необроблені вхідні події, включно з новими, буде видалено. Продовжити?"});
-Object.assign(catalogs["es-ES"], {"Inbound":"Entrada","Enable inbound":"Activar entrada","Disable inbound":"Desactivar entrada","Inbound updated":"Entrada actualizada","Pending inbound events":"Eventos de entrada pendientes","All pending inbound events will be discarded, including new arrivals. Continue?":"Se eliminarán todos los eventos pendientes de entrada, incluidos los nuevos. ¿Continuar?"});
+const catalogs = {"uk":{"Telegram":"Telegram","Bots, chat aliases and send history":"Боти, псевдоніми чатів та історія надсилання","Refresh":"Оновити","Bots":"Боти","Chat aliases":"Псевдоніми чатів","Discovered chats":"Виявлені чати","Recent sends":"Останні надсилання","Activity":"Активність","Configured chat aliases":"Налаштовані псевдоніми чатів","Send and receive through configured chat aliases":"Надсилайте та отримуйте повідомлення через налаштовані псевдоніми чатів","Add a chat alias":"Додати псевдонім чату","Alias":"Ідентифікатор","Label":"Назва","Bot":"Бот","Chat ID":"ID чату","Add chat alias":"Додати псевдонім чату","Configured bots":"Налаштовані боти","Add bot":"Додати бота","Bot token":"Токен бота","The token is stored by Telegram; never displayed again.":"Токен зберігається в Telegram і більше не відображатиметься.","Send a test message":"Надіслати тестове повідомлення","Chat alias:":"Псевдонім чату:","Message":"Повідомлення","Cancel":"Скасувати","Send message":"Надіслати повідомлення","Main bot":"Основний бот","From BotFather":"Від BotFather","Connecting…":"Підключення…","Connected":"Підключено","Unavailable":"Недоступно","Active chat aliases":"Активні псевдоніми чатів","No chat aliases configured":"Псевдонімів чатів ще немає","Enabled":"Увімкнено","Disabled":"Вимкнено","On":"Увімкнено","Off":"Вимкнено","Enable":"Увімкнути","Disable":"Вимкнути","Test":"Тест","Remove":"Видалити","No discovered chats yet":"Виявлених чатів поки немає","Ignored":"Ігнорується","Approve":"Схвалити","Restore":"Відновити","Ignore":"Ігнорувати","No bots configured":"Ботів ще немає","Select bot":"Вибрати бота","No sends recorded yet":"Надсилань поки немає","chat":"чат","Could not load Telegram: ":"Не вдалося завантажити Telegram: ","Test message sent":"Тестове повідомлення надіслано","Bot added":"Бота додано","Chat alias added":"Псевдонім чату додано","Bot updated":"Бота оновлено","Chat alias updated":"Псевдонім чату оновлено","Chat updated":"Чат оновлено","Chat approved":"Чат схвалено","Chat alias removed":"Псевдонім чату видалено","Send this message to":"Надіслати повідомлення до","Chat alias (lowercase)":"Псевдонім чату (малими літерами)","Chat label":"Назва чату","Remove chat alias":"Видалити псевдонім чату","Existing Telegram messages will not be deleted.":"Наявні повідомлення Telegram не буде видалено.","This affects":"Це стосується","sends and":"надсилань і","summaries. Continue?":"зведень. Продовжити?"},"es-ES":{"Telegram":"Telegram","Bots, chat aliases and send history":"Bots, alias de chats e historial de envíos","Refresh":"Actualizar","Bots":"Bots","Chat aliases":"Alias de chats","Discovered chats":"Chats detectados","Recent sends":"Envíos recientes","Activity":"Actividad","Configured chat aliases":"Alias de chats configurados","Send and receive through configured chat aliases":"Envía y recibe mensajes mediante los alias configurados","Add a chat alias":"Añadir alias de chat","Alias":"Identificador","Label":"Nombre","Bot":"Bot","Chat ID":"ID del chat","Add chat alias":"Añadir alias de chat","Configured bots":"Bots configurados","Add bot":"Añadir bot","Bot token":"Token del bot","The token is stored by Telegram; never displayed again.":"El token se guarda en Telegram y no volverá a mostrarse.","Send a test message":"Enviar mensaje de prueba","Chat alias:":"Alias del chat:","Message":"Mensaje","Cancel":"Cancelar","Send message":"Enviar mensaje","Main bot":"Bot principal","From BotFather":"De BotFather","Connecting…":"Conectando…","Connected":"Conectado","Unavailable":"No disponible","Active chat aliases":"Alias de chats activos","No chat aliases configured":"Todavía no hay alias de chats configurados","Enabled":"Activado","Disabled":"Desactivado","On":"Activado","Off":"Desactivado","Enable":"Activar","Disable":"Desactivar","Test":"Probar","Remove":"Eliminar","No discovered chats yet":"Todavía no hay chats detectados","Ignored":"Ignorado","Approve":"Aprobar","Restore":"Restaurar","Ignore":"Ignorar","No bots configured":"Todavía no hay bots configurados","Select bot":"Seleccionar bot","No sends recorded yet":"Todavía no hay envíos registrados","chat":"chat","Could not load Telegram: ":"No se pudo cargar Telegram: ","Test message sent":"Mensaje de prueba enviado","Bot added":"Bot añadido","Chat alias added":"Alias añadido","Bot updated":"Bot actualizado","Chat alias updated":"Alias actualizado","Chat updated":"Chat actualizado","Chat approved":"Chat aprobado","Chat alias removed":"Alias eliminado","Send this message to":"¿Enviar este mensaje a","Chat alias (lowercase)":"Alias del chat (minúsculas)","Chat label":"Nombre del chat","Remove chat alias":"Eliminar alias del chat","Existing Telegram messages will not be deleted.":"Los mensajes existentes en Telegram no se eliminarán.","This affects":"Esto afecta a","sends and":"envíos y","summaries. Continue?":"resúmenes. ¿Continuar?"}};
+Object.assign(catalogs.uk, {"Inbox":"Вхідні","Enable inbox":"Увімкнути вхідні","Disable inbox":"Вимкнути вхідні","Inbox updated":"Inbox оновлено","Pending inbox items":"Необроблені записи Inbox","All pending inbox items will be discarded, including new arrivals. Continue?":"Усі необроблені записи Inbox, включно з новими, буде видалено. Продовжити?"});
+Object.assign(catalogs["es-ES"], {"Inbox":"Entrada","Enable inbox":"Activar entrada","Disable inbox":"Desactivar entrada","Inbox updated":"Entrada actualizada","Pending inbox items":"Elementos pendientes de la bandeja","All pending inbox items will be discarded, including new arrivals. Continue?":"Se eliminarán todos los elementos pendientes de la bandeja, incluidos los nuevos. ¿Continuar?"});
 const tx = english => (catalogs[locale] && catalogs[locale][english]) || english;
 for (const element of document.querySelectorAll('[data-i18n]')) {
   element.textContent = tx(element.textContent.trim());
@@ -94,7 +94,7 @@ function localizeButtons() {
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, x => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 let csrf = null;
-let state = { bots: [], routes: [], chats: [], deliveries: [] };
+let state = { bots: [], aliases: [], chats: [], sends: [] };
 function note(message, error=false) {
   $('notice').textContent = message;
   $('notice').classList.add('show');
@@ -124,22 +124,22 @@ function pill(label, good=true) { return '<span class="pill ' + (good?'ok':'off'
 function render() {
   $('connection').textContent = tx('Connected');
   $('metrics').innerHTML = [
-    [state.bots.length,'Bots'],[state.routes.filter(r=>r.enabled).length,'Active routes'],
-    [state.chats.filter(c=>!c.ignored).length,'Discovered chats'],[state.deliveries.length,'Recent deliveries']
+    [state.bots.length,'Bots'],[state.aliases.filter(r=>r.enabled).length,'Active chat aliases'],
+    [state.chats.filter(c=>!c.ignored).length,'Discovered chats'],[state.sends.length,'Recent sends']
   ].map(([n,label])=>'<div class="metric"><strong>'+esc(n)+'</strong><span>'+esc(tx(label))+'</span></div>').join('');
-  $('routes').innerHTML = state.routes.length ? state.routes.map(r => '<article class="item"><div><div class="item-title">'+esc(r.label)+' <span class="pill">'+esc(r.slug)+'</span></div><div class="item-sub">'+esc(r.chat_type)+' · '+tx('chat')+' '+esc(r.chat_id)+' · '+(tx(r.enabled?'Enabled':'Disabled'))+(r.chat_type==='private'?' · '+esc(tx('Inbound'))+' '+esc(tx(r.inbound_enabled?'On':'Off'))+' · '+esc(tx('Pending inbound events'))+': '+esc(r.inbound_pending):'')+'</div></div><div class="actions">'+pill(r.enabled?'On':'Off',r.enabled)+(r.chat_type==='private'?'<button data-action="toggle-inbound" data-id="'+esc(r.slug)+'" '+(!r.inbound_enabled&&(!r.enabled||!r.bot_enabled)?'disabled':'')+'>'+(r.inbound_enabled?'Disable inbound':'Enable inbound')+'</button>':'')+'<button data-action="toggle-route" data-id="'+esc(r.slug)+'">'+(r.enabled?'Disable':'Enable')+'</button><button data-action="test" data-id="'+esc(r.slug)+'">Test</button><button class="danger" data-action="delete-route" data-id="'+esc(r.slug)+'">Remove</button></div></article>').join('') : empty('No allowed routes configured');
+  $('aliases').innerHTML = state.aliases.length ? state.aliases.map(r => '<article class="item"><div><div class="item-title">'+esc(r.label)+' <span class="pill">'+esc(r.alias)+'</span></div><div class="item-sub">'+esc(r.chat_type)+' · '+tx('chat')+' '+esc(r.chat_id)+' · '+(tx(r.enabled?'Enabled':'Disabled'))+(r.chat_type==='private'?' · '+esc(tx('Inbox'))+' '+esc(tx(r.inbox_enabled?'On':'Off'))+' · '+esc(tx('Pending inbox items'))+': '+esc(r.inbox_pending):'')+'</div></div><div class="actions">'+pill(r.enabled?'On':'Off',r.enabled)+(r.chat_type==='private'?'<button data-action="toggle-inbox" data-id="'+esc(r.alias)+'" '+(!r.inbox_enabled&&(!r.enabled||!r.bot_enabled)?'disabled':'')+'>'+(r.inbox_enabled?'Disable inbox':'Enable inbox')+'</button>':'')+'<button data-action="toggle-alias" data-id="'+esc(r.alias)+'">'+(r.enabled?'Disable':'Enable')+'</button><button data-action="test" data-id="'+esc(r.alias)+'">Test</button><button class="danger" data-action="delete-alias" data-id="'+esc(r.alias)+'">Remove</button></div></article>').join('') : empty('No chat aliases configured');
   $('discovered').innerHTML = state.chats.length ? state.chats.map(c => '<article class="item"><div><div class="item-title">'+esc(c.title)+' '+(c.ignored?pill('Ignored',false):'')+'</div><div class="item-sub">'+esc(c.chat_type)+' · '+esc(c.chat_id)+'</div></div><div class="actions">'+(!c.ignored && c.present && c.bot_enabled ? '<button data-action="approve" data-bot="'+esc(c.bot_id)+'" data-chat="'+esc(c.chat_id)+'">Approve</button>':'')+'<button data-action="ignore" data-bot="'+esc(c.bot_id)+'" data-chat="'+esc(c.chat_id)+'">'+(c.ignored?'Restore':'Ignore')+'</button></div></article>').join('') : empty('No discovered chats yet');
   $('bots').innerHTML = state.bots.length ? state.bots.map(b => '<article class="item"><div><div class="item-title">'+esc(b.label)+' <span class="muted">@'+esc(b.username)+'</span></div><div class="item-sub">Bot '+esc(b.id)+'</div></div><div class="actions">'+pill(b.enabled?'Enabled':'Disabled',b.enabled)+'<button data-action="toggle-bot" data-id="'+esc(b.id)+'">'+(b.enabled?'Disable':'Enable')+'</button></div></article>').join('') : empty('No bots configured');
-  $('route-bot').innerHTML = '<option value="">'+tx('Select bot')+'</option>' + state.bots.filter(b=>b.enabled).map(b=>'<option value="'+esc(b.id)+'">'+esc(b.label)+'</option>').join('');
+  $('alias-bot').innerHTML = '<option value="">'+tx('Select bot')+'</option>' + state.bots.filter(b=>b.enabled).map(b=>'<option value="'+esc(b.id)+'">'+esc(b.label)+'</option>').join('');
   localizeButtons();
-  $('activity').innerHTML = state.deliveries.length ? state.deliveries.map(d=>'<article class="item"><div><div class="item-title">'+esc(d.destination)+' · '+esc(d.operation)+'</div><div class="item-sub">'+esc(d.delivery_id)+'</div></div>'+pill(d.status,d.status==='accepted')+'</article>').join('') : empty('No deliveries recorded yet');
+  $('activity').innerHTML = state.sends.length ? state.sends.map(d=>'<article class="item"><div><div class="item-title">'+esc(d.chat_alias)+' · '+esc(d.operation)+'</div><div class="item-sub">'+esc(d.send_id)+'</div></div>'+pill(d.status,d.status==='accepted')+'</article>').join('') : empty('No sends recorded yet');
 }
 async function load() {
   try {
-    const [bots,destinations,chats,deliveries] = await Promise.all([
-      api('bots'),api('destinations'),api('discovered'),api('deliveries')
+    const [bots,chat_aliases,chats,sends] = await Promise.all([
+      api('bots'),api('chat_aliases'),api('discovered'),api('sends')
     ]);
-    state = {bots:bots.bots||[],routes:destinations.destinations||[],chats:chats.chats||[],deliveries:deliveries.deliveries||[]};
+    state = {bots:bots.bots||[],aliases:chat_aliases.chat_aliases||[],chats:chats.chats||[],sends:sends.sends||[]};
     render();
   } catch (error) {
     $('connection').textContent = tx('Unavailable');
@@ -159,7 +159,7 @@ $('refresh').addEventListener('click',()=>load());
 $('send-cancel').addEventListener('click',()=> $('send-dialog').close());
 $('send-form').addEventListener('submit',e=>{
   e.preventDefault();const f=Object.fromEntries(new FormData(e.target));
-  if(!confirm(tx('Send this message to')+' '+f.destination+'?'))return;
+  if(!confirm(tx('Send this message to')+' '+f.chat_alias+'?'))return;
   perform(()=>api('test-send',{...f,confirm:true},'POST'),'Test message sent');
   $('send-dialog').close();e.target.reset();
 });
@@ -167,31 +167,31 @@ $('bot-form').addEventListener('submit',e=>{
   e.preventDefault(); const f=Object.fromEntries(new FormData(e.target));
   perform(()=>api('bots',f,'POST'),'Bot added');e.target.reset();
 });
-$('route-form').addEventListener('submit',e=>{
+$('alias-form').addEventListener('submit',e=>{
   e.preventDefault(); const f=Object.fromEntries(new FormData(e.target));
-  perform(()=>api('destinations',f,'POST'),'Route added');e.target.reset();
+  perform(()=>api('chat_aliases',f,'POST'),'Chat alias added');e.target.reset();
 });
 document.body.addEventListener('click', e=>{
   const b=e.target.closest('[data-action]'); if(!b)return;
   const action=b.dataset.action, id=b.dataset.id;
   if(action==='test'){
-    $('send-destination').value=id; $('send-target').textContent=id;
+    $('send-chat-alias').value=id; $('send-target').textContent=id;
     $('send-dialog').showModal(); return;
   }
   if(action==='toggle-bot'){
     const bot=state.bots.find(x=>x.id===id); if(bot)perform(()=>api('bots/'+encodeURIComponent(id),{enabled:!bot.enabled},'PUT'),'Bot updated');
-  }else if(action==='toggle-route'){
-    const route=state.routes.find(x=>x.slug===id); if(route)perform(()=>api('destinations/'+encodeURIComponent(id),{enabled:!route.enabled},'PUT'),'Route updated');
-  }else if(action==='toggle-inbound'){
-    const route=state.routes.find(x=>x.slug===id);
-    if(!route||route.chat_type!=='private')return;
+  }else if(action==='toggle-alias'){
+    const aliasRecord=state.aliases.find(x=>x.alias===id); if(aliasRecord)perform(()=>api('chat_aliases/'+encodeURIComponent(id),{enabled:!aliasRecord.enabled},'PUT'),'Chat alias updated');
+  }else if(action==='toggle-inbox'){
+    const aliasRecord=state.aliases.find(x=>x.alias===id);
+    if(!aliasRecord||aliasRecord.chat_type!=='private')return;
     perform(async()=>{
-      const impact=await api('destinations/'+encodeURIComponent(id)+'/impact');
-      if(impact.binding_id!==route.binding_id || impact.inbound_enabled!==route.inbound_enabled)
-        throw Error('Destination changed; refresh and try again');
-      if(route.inbound_enabled && !confirm(tx('Pending inbound events')+': '+impact.inbound_pending+'. '+tx('All pending inbound events will be discarded, including new arrivals. Continue?')))return;
-      await api('destinations/'+encodeURIComponent(id)+'/inbound',{expected_binding_id:impact.binding_id,enabled:!route.inbound_enabled,confirm:route.inbound_enabled},'PUT');
-    },'Inbound updated');
+      const impact=await api('chat_aliases/'+encodeURIComponent(id)+'/impact');
+      if(impact.binding_id!==aliasRecord.binding_id || impact.inbox_enabled!==aliasRecord.inbox_enabled)
+        throw Error('Chat alias changed; refresh and try again');
+      if(aliasRecord.inbox_enabled && !confirm(tx('Pending inbox items')+': '+impact.inbox_pending+'. '+tx('All pending inbox items will be discarded, including new arrivals. Continue?')))return;
+      await api('chat_aliases/'+encodeURIComponent(id)+'/inbox',{expected_binding_id:impact.binding_id,enabled:!aliasRecord.inbox_enabled,confirm:aliasRecord.inbox_enabled},'PUT');
+    },'Inbox updated');
   }else if(action==='ignore'){
     const bot=b.dataset.bot, chat=b.dataset.chat;
     const found=state.chats.find(x=>x.bot_id===bot && x.chat_id===chat);
@@ -199,18 +199,18 @@ document.body.addEventListener('click', e=>{
   }else if(action==='approve'){
     const bot=b.dataset.bot, chat=b.dataset.chat;
     const c=state.chats.find(x=>x.bot_id===bot&&x.chat_id===chat);
-    const slug=prompt(tx('Route slug (lowercase)'), c?.title?.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'') || 'chat');
-    if(!slug)return;
-    const label=prompt(tx('Route label'), c?.title||slug);
+    const alias=prompt(tx('Chat alias (lowercase)'), c?.title?.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'') || 'chat');
+    if(!alias)return;
+    const label=prompt(tx('Chat label'), c?.title||alias);
     if(!label)return;
-    perform(()=>api('discovered/'+encodeURIComponent(bot)+'/'+encodeURIComponent(chat)+'/approve',{slug,label},'POST'),'Chat approved');
-  }else if(action==='delete-route'){
-    if(!confirm(tx('Remove route')+' '+id+'? '+tx('Existing Telegram messages will not be deleted.')))return;
+    perform(()=>api('discovered/'+encodeURIComponent(bot)+'/'+encodeURIComponent(chat)+'/approve',{alias,label},'POST'),'Chat approved');
+  }else if(action==='delete-alias'){
+    if(!confirm(tx('Remove chat alias')+' '+id+'? '+tx('Existing Telegram messages will not be deleted.')))return;
     perform(async()=>{
-      const impact=await api('destinations/'+encodeURIComponent(id)+'/impact');
-      if(!confirm(tx('This affects')+' '+impact.delivery_count+' '+tx('deliveries and')+' '+impact.summary_count+' '+tx('summaries. Continue?')+' '+tx('Pending inbound events')+': '+impact.inbound_pending+'. '+tx('All pending inbound events will be discarded, including new arrivals. Continue?')))return;
-      await api('destinations/'+encodeURIComponent(id)+'/delete',{expected_binding_id:impact.binding_id,confirm:true},'POST');
-    },'Route removal checked');
+      const impact=await api('chat_aliases/'+encodeURIComponent(id)+'/impact');
+      if(!confirm(tx('This affects')+' '+impact.send_count+' '+tx('sends and')+' '+impact.summary_count+' '+tx('summaries. Continue?')+' '+tx('Pending inbox items')+': '+impact.inbox_pending+'. '+tx('All pending inbox items will be discarded, including new arrivals. Continue?')))return;
+      await api('chat_aliases/'+encodeURIComponent(id)+'/delete',{expected_binding_id:impact.binding_id,confirm:true},'POST');
+    },'Chat alias removed');
   }
 });
 load();

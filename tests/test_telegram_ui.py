@@ -15,11 +15,11 @@ class TelegramUiTests(unittest.IsolatedAsyncioTestCase):
                 response = await client.get("/internal/ui/",
                     headers={"Authorization": "Bearer " + "x" * 48})
                 self.assertEqual(200, response.status_code)
-                self.assertIn("Telegram Delivery", response.text)
-                self.assertIn("Chats &amp; routes", response.text)
+                self.assertIn("Telegram", response.text)
+                self.assertIn("Chat aliases", response.text)
                 self.assertNotIn("x" * 48, response.text)
-                self.assertIn('data-action="toggle-inbound"', response.text)
-                self.assertIn("Pending inbound events", response.text)
+                self.assertIn('data-action="toggle-inbox"', response.text)
+                self.assertIn("Pending inbox items", response.text)
                 self.assertIn("expected_binding_id", response.text)
 
     async def test_ui_api_alias_is_private(self):
@@ -27,7 +27,7 @@ class TelegramUiTests(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                          base_url="http://example.test") as client:
                 self.assertEqual(401, (await client.get("/internal/ui/api/bots")).status_code)
-                self.assertEqual(401, (await client.put("/internal/ui/api/destinations/test/inbound",
+                self.assertEqual(401, (await client.put("/internal/ui/api/chat_aliases/test/inbox",
                     json={"expected_binding_id":"test","enabled":True})).status_code)
 
     async def test_ui_uses_manager_locale_without_its_own_settings(self):

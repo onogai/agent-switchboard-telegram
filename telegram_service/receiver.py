@@ -1,4 +1,4 @@
-"""Single Telegram update receiver for discovery and explicitly authorized text."""
+"""Telegram update receiver for chat discovery, text and choice responses."""
 from __future__ import annotations
 
 import logging
@@ -8,7 +8,7 @@ from time import perf_counter
 from typing import Callable
 
 from .bot_api import BotApiError
-from .service import TelegramDelivery
+from .service import TelegramService
 
 # Inherit the existing Uvicorn INFO handler in the deployed container.
 timing_log = logging.getLogger("uvicorn.error.telegram.receiver")
@@ -66,7 +66,7 @@ def parse_chat_update(update: dict, bot_id: str, bot_username: str) -> dict | No
     }
 
 
-def parse_inbound_update(update: dict) -> dict | None:
+def parse_text_message(update: dict) -> dict | None:
     """Extract ordinary human text; authorization is checked in the DB transaction."""
     message = update.get("message")
     if not isinstance(message, dict) or message.get("sender_chat") or message.get("via_bot"):
@@ -96,7 +96,7 @@ def parse_inbound_update(update: dict) -> dict | None:
 _CALLBACK_DATA = re.compile(r"^i:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([A-Za-z0-9_-]{22})$")
 
 
-def parse_callback_update(update: dict) -> dict | None:
+def parse_callback_query(update: dict) -> dict | None:
     """Extract a callback ID for Telegram ACK, plus validated transport fields."""
     query = update.get("callback_query")
     if not isinstance(query, dict):
@@ -104,7 +104,7 @@ def parse_callback_update(update: dict) -> dict | None:
     callback_id = query.get("id")
     if not isinstance(callback_id, str) or not 1 <= len(callback_id) <= 128:
         return None
-    event = {"callback_id": callback_id}
+    callback = {"callback_id": callback_id}
     sender = query.get("from")
     message = query.get("message")
     data = query.get("data")
@@ -114,25 +114,25 @@ def parse_callback_update(update: dict) -> dict | None:
             or not isinstance(message, dict) or type(message.get("message_id")) is not int
             or message["message_id"] <= 0 or type(message.get("date")) is not int
             or message["date"] <= 0):
-        return event
+        return callback
     chat = message.get("chat")
     if (not isinstance(chat, dict) or type(chat.get("id")) is not int
             or chat.get("type") not in ("private", "group", "supergroup")):
-        return event
-    return {**event, "request_id": match.group(1), "choice_token": match.group(2),
+        return callback
+    return {**callback, "choice_message_id": match.group(1), "choice_token": match.group(2),
             "sender_id": str(sender["id"]), "chat_id": str(chat["id"]),
             "chat_type": chat["type"], "message_id": message["message_id"],
             "message_date": message["date"]}
 
 
-class ChatDiscovery:
+class TelegramReceiver:
     """One receiver inside the Telegram container; no public HTTP routes or agents."""
-    def __init__(self, service: TelegramDelivery):
+    def __init__(self, service: TelegramService):
         self.service = service
         self.states: dict[str, dict] = {}
         self._webhook_checked: set[str] = set()
 
-    def poll_bot(self, bot: dict) -> int:
+    def poll_bot(self, bot: dict) -> None:
         bot_id = bot["id"]
         try:
             token = self.service.store.bot_token(bot_id)
@@ -143,11 +143,11 @@ class ChatDiscovery:
                 if info.get("url"):
                     self.states[bot_id] = {"state": "webhook_conflict",
                                            "detail": "Telegram webhook already configured"}
-                    return 0
+                    return
                 self._webhook_checked.add(bot_id)
             payload = {"timeout": 30, "limit": 100,
                        "allowed_updates": ["my_chat_member", "message", "channel_post", "callback_query"]}
-            offset = self.service.store.discovery_offset(bot_id)
+            offset = self.service.store.get_update_offset(bot_id)
             if offset is not None:
                 payload["offset"] = offset
             updates = self.service.api.call(token, "getUpdates", payload)
@@ -156,24 +156,22 @@ class ChatDiscovery:
             if any(not isinstance(u, dict) or type(u.get("update_id")) is not int
                    or u["update_id"] < 0 for u in updates):
                 raise BotApiError("telegram_invalid_updates")
-            count = 0
             for update in sorted(updates, key=lambda u: u["update_id"]):
-                callback = parse_callback_update(update)
+                callback = parse_callback_query(update)
                 if callback is not None:
                     outcome = self._process_callback(token, bot_id, update, callback)
                     if outcome == "full":
                         self.states[bot_id] = {"state": "inbox_full", "detail": "inbox_capacity"}
-                        return count
+                        return
                     continue
-                event = parse_chat_update(update, bot_id, bot["username"])
-                if not self.service.store.record_discovery_update(
-                        bot_id, update["update_id"], event, parse_inbound_update(update)):
+                discovered_chat = parse_chat_update(update, bot_id, bot["username"])
+                if not self.service.store.record_update(
+                        bot_id, update["update_id"], discovered_chat, parse_text_message(update)):
                     self.states[bot_id] = {"state": "inbox_full", "detail": "inbox_capacity"}
-                    return count
-                count += int(event is not None)
+                    return
             self.states[bot_id] = {"state": "polling",
                                    "checked_at": datetime.now(timezone.utc).isoformat()}
-            return count
+            return
         except BotApiError as exc:
             # getUpdates rejects a conflicting webhook or another receiver.
             # Recheck on the next bounded retry, not on the healthy path.
@@ -181,10 +179,10 @@ class ChatDiscovery:
                 self._webhook_checked.discard(bot_id)
             self.states[bot_id] = {"state": "receiver_conflict" if exc.code == "telegram_http_409" else "error",
                                    "detail": exc.code}
-            return 0
+            return
         except Exception:
             self.states[bot_id] = {"state": "error", "detail": "receiver_unavailable"}
-            return 0
+            return
 
     def _process_callback(self, token: str, bot_id: str, update: dict, callback: dict) -> str:
         started = perf_counter()
@@ -212,7 +210,7 @@ class ChatDiscovery:
                 edit_started = perf_counter()
                 edit_attempted = True
                 try:
-                    self.service.complete_interactive_message(
+                    self.service.show_answer(
                         token, receipt, update["callback_query"]["message"])
                 finally:
                     edit_ms = (perf_counter() - edit_started) * 1000
@@ -227,7 +225,7 @@ class ChatDiscovery:
         if gate_open is not None and not gate_open():
             self._webhook_checked.clear()
             return False
-        self.service.store.cleanup_interactive()
+        self.service.store.delete_expired_choice_messages()
         bots = [bot for bot in self.service.store.list_bots() if bot["enabled"]]
         self._webhook_checked.intersection_update(bot["id"] for bot in bots)
         # No enabled bots or any unsuccessful poll requires bounded backoff.
