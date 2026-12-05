@@ -38,7 +38,9 @@ class TelegramBoundaryTests(unittest.TestCase):
             catalog = asyncio.run(mcp.list_tools())
             self.assertEqual({t.name for t in catalog},
                              {"list_chat_aliases", "telegram_send",
-                              "telegram_inbox_read", "telegram_inbox_ack", "telegram_send_choices"})
+                              "telegram_inbox_read", "telegram_inbox_ack", "telegram_send_choices",
+                              "telegram_inbox_add_webhook", "telegram_inbox_list_webhooks",
+                              "telegram_inbox_remove_webhook"})
             self.assertFalse(any(s == "gateway" or s.startswith("gateway.")
                                  for s in sys.modules))
         finally:

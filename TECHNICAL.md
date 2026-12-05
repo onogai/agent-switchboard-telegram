@@ -52,3 +52,9 @@ uses a disposable SQLite online backup, checks integrity and decrypts bot
 credentials with the supplied existing Fernet key, and verifies preserved rows
 and renamed columns. The input database is not changed. CI uses fake Telegram
 and disposable SQLite.
+
+## Inbox webhooks
+
+`notifier.py` runs a separate local SQLite check and sends empty POST requests
+for pending matching items. No Telegram API receiver changes, event payloads,
+notification queue, or Tasks dependency. See [Inbox webhooks](docs/inbox-webhooks.md).

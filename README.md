@@ -23,6 +23,9 @@ MCP plus a private management API. Core owns MCP tool permissions.
 | `telegram_send_choices` | Send one message with a finite set of answers |
 | `telegram_inbox_read` | Read pending inbox items, optionally filtering by alias, item type, reference |
 | `telegram_inbox_ack` | Acknowledge explicit successfully processed item IDs |
+| `telegram_inbox_add_webhook` | Register an empty POST notification for pending items |
+| `telegram_inbox_list_webhooks` | Inspect webhook configuration and last attempt |
+| `telegram_inbox_remove_webhook` | Remove a webhook without touching pending items |
 
 See [Inbox](docs/inbound-inbox.md) and [Choice messages](docs/interactive-messages.md).
 Core prefixes upstream names as configured; the production list tool is
@@ -40,3 +43,5 @@ The [semantic migration](docs/change-requests/telegram-vocabulary.md) changes
 public contracts and persistent schema. Do not deploy until the database copy
 preflight, gate rename, consumer migration and Core registry refresh are planned.
 Run `bash scripts/test.sh` for isolated tests. No production credentials are needed.
+
+See [Inbox webhooks](docs/inbox-webhooks.md) for availability notifications.
