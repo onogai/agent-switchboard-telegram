@@ -87,7 +87,7 @@ async def receiver_loop():
             if await asyncio.to_thread(get_receiver().poll_once, _receiver_gate_open):
                 continue  # getUpdates already waits when there is no work.
         except Exception:
-            pass  # Polling is best effort; outbound delivery is independent.
+            pass  # Polling is best effort; sending is independent.
         await asyncio.sleep(5)  # Only idle/disabled, conflicts, full inbox or errors.
 
 
@@ -102,15 +102,15 @@ async def list_chat_aliases() -> dict:
 
 async def telegram_send(chat_alias: str, text: str, idempotency_key: str | None = None,
                         parse_mode: str | None = None) -> dict:
-    """Publish plain text or Telegram HTML (parse_mode="HTML") to an enabled chat_alias."""
+    """Send plain text or Telegram HTML (parse_mode="HTML") to an enabled chat alias."""
     try:
-        delivery = await asyncio.to_thread(get_service().send, chat_alias, text,
+        send_result = await asyncio.to_thread(get_service().send, chat_alias, text,
                                            idempotency_key, parse_mode)
     except TelegramAddonError as exc:
-        # Expected delivery rejections are safe to expose as MCP tool errors.
+        # Expected send rejections are safe to expose as MCP tool errors.
         raise ToolError(str(exc)) from None
     # Physical chat identifiers belong to Admin history, not agent-facing MCP.
-    return {key: value for key, value in delivery.items()
+    return {key: value for key, value in send_result.items()
             if key not in {"bot_id", "chat_id", "idempotency_key"}}
 
 
@@ -120,20 +120,20 @@ async def telegram_send_choices(chat_alias: str, text: str, response_type: str,
                                     expires_in_seconds: int = 3600,
                                     parse_mode: str | None = None,
                                     row_layout: list[int] | None = None) -> dict:
-    """Send choices with optional style and row sizes to an inbound-enabled private chat_alias; no business action."""
+    """Send a message with choices to a private chat alias with an enabled inbox. Accepts one answer; no business action."""
     try:
-        delivery = await asyncio.to_thread(get_service().send_choices,
+        send_result = await asyncio.to_thread(get_service().send_choices,
             chat_alias, text, response_type, reference, choices, idempotency_key,
             expires_in_seconds, parse_mode, row_layout)
     except sqlite3.Error:
         raise TelegramAddonError("Choice message storage unavailable; do not blindly resend") from None
-    return {k: v for k, v in delivery.items()
+    return {k: v for k, v in send_result.items()
             if k not in {"bot_id", "chat_id", "idempotency_key"}}
 
 
 async def telegram_inbox_read(chat_alias: str | None = None, limit: int = 5,
                               item_type: str | None = None, reference: str | None = None) -> dict:
-    """Read pending items across active inbound chat_aliases; optional exact filters combine with AND. Never acknowledges."""
+    """Read pending items from enabled inboxes. Optional exact filters combine with AND. Reading does not acknowledge items."""
     try:
         result = await asyncio.to_thread(get_service().store.read_inbox,
                                          chat_alias, limit, item_type, reference)
@@ -154,14 +154,14 @@ async def telegram_inbox_read(chat_alias: str | None = None, limit: int = 5,
     if chat_alias is not None:
         receiver = states[bot_ids[0]]
     else:
-        receiver = {"state": ("disabled" if not enabled else "no_active_destinations" if not bot_ids
+        receiver = {"state": ("disabled" if not enabled else "no_active_inboxes" if not bot_ids
                               else "polling" if healthy else "unavailable"), "bots": states}
     return {"status": "ok" if healthy else "receiver_unavailable",
             "receiver": receiver, **result}
 
 
 async def telegram_inbox_ack(item_ids: list[str], chat_alias: str | None = None) -> dict:
-    """Settle explicit successfully handled event IDs across active inbound chat_aliases, optionally one chat_alias; retry is safe."""
+    """Acknowledge explicit successfully processed item IDs across enabled inboxes, optionally one chat alias. Safe to retry."""
     try:
         return await asyncio.to_thread(get_service().store.ack_inbox, chat_alias, item_ids)
     except sqlite3.Error:

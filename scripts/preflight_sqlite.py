@@ -44,7 +44,10 @@ def tables(db: sqlite3.Connection) -> set[str]:
 def fingerprint(db: sqlite3.Connection, table: str, columns: list[str]) -> str:
     if not columns:
         return ""
-    quoted = ", ".join('"' + col.replace('"', '""') + '"' for col in columns)
+    quoted = ", ".join(
+        "CASE operation WHEN 'interactive' THEN 'choices' ELSE operation END"
+        if table == "deliveries" and col == "operation"
+        else '"' + col.replace('"', '""') + '"' for col in columns)
     rows = [json.dumps(tuple(row), ensure_ascii=False, separators=(",", ":"), default=str)
             for row in db.execute(f'SELECT {quoted} FROM "{table}"')]
     payload = "\n".join(sorted(rows))
@@ -108,7 +111,7 @@ def audit(source: Path, encryption_key: str) -> dict[str, int]:
                 except (InvalidToken, ValueError, AttributeError):
                     raise RuntimeError("Stored Telegram bot credential cannot be decrypted") from None
 
-        # Store.initialize applies the current add-only migrations to COPY only.
+        # Store.initialize applies the current migrations to COPY only.
         Store(copy, encryption_key)
         with sqlite3.connect(copy) as migrated:
             verify_integrity(migrated)

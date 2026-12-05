@@ -160,6 +160,8 @@ def initialize_schema(store):
             db.execute("UPDATE choice_messages SET inbox_id=? WHERE id=?", (inbox_id, row["id"]))
         db.execute("ALTER TABLE choice_messages DROP COLUMN responders")
         db.execute("ALTER TABLE choice_messages DROP COLUMN policy")
+        # Normalize the operation label, not the historical request fingerprint.
+        db.execute("UPDATE sends SET operation='choices' WHERE operation='interactive'")
         for old, new in INDEX_RENAMES.items():
             row = db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (old,)).fetchone()
             if row is None or not row[0]:

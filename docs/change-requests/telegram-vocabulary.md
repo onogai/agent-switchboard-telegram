@@ -13,7 +13,8 @@ the one private inbox ID instead of a responder map and policy; legacy requests
 without a matching private responder stay inert. The old policy and responder
 map are redundant for the supported model and removed; snapshot before rollout.
 Old once/per_sender fingerprint encodings are both recognized for idempotent
-retry. Historical summary tables are kept, with renamed alias columns, until
+retry. The historical send operation label interactive becomes choices; the
+original request hashes stay unchanged. Historical summary tables are kept, with renamed alias columns, until
 a separate state-aware retirement. Detached historical inboxes remain inert
 and deletable only by explicit admin confirmation.
 

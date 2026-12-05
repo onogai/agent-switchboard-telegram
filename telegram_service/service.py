@@ -59,17 +59,17 @@ class TelegramService:
     def _send_locked(self, chat_alias: str, text: str, idempotency_key: str | None = None,
                      parse_mode: str | None = None) -> dict:
         parts = format_parts(text, parse_mode)
-        target, token = self.store.active_chat_alias(chat_alias)
+        alias_record, token = self.store.active_chat_alias(chat_alias)
         record, first = self.store.begin_send(chat_alias, "send",
                                          {"text": text, **({"parse_mode": parse_mode} if parse_mode else {})}, idempotency_key,
-                                         target["binding_id"])
+                                         alias_record["binding_id"])
         if not first:
             return record
         ids = []
         try:
             for part in parts:
                 response = self.api.call(token, "sendMessage",
-                                         {"chat_id": target["chat_id"], "text": part,
+                                         {"chat_id": alias_record["chat_id"], "text": part,
                                           **({"parse_mode": parse_mode} if parse_mode else {})})
                 ids.append(str(response["message_id"]))
         except BotApiError as exc:
@@ -85,10 +85,10 @@ class TelegramService:
                          idempotency_key: str,
                          expires_in_seconds: int = 3600, parse_mode: str | None = None,
                          row_layout: list[int] | None = None) -> dict:
-        """Send one interactive message; only a confirmed delivery activates its choices."""
+        """Send one message with choices; only an accepted send enables answers."""
         if (not isinstance(response_type, str) or not ITEM_TYPE.fullmatch(response_type)
                 or response_type == "text"):
-            raise TelegramAddonError("Invalid interactive event type; text is reserved")
+            raise TelegramAddonError("Invalid response type; text is reserved")
         if not isinstance(reference, str) or not 1 <= len(reference) <= 1024:
             raise TelegramAddonError("Choice reference must be 1-1024 characters")
         if not isinstance(choices, list) or not 2 <= len(choices) <= 8:
@@ -102,7 +102,7 @@ class TelegramService:
                     or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", choice["id"])
                     or choice["id"] in ids or not isinstance(choice["label"], str)
                     or not choice["label"].strip() or utf16_units(choice["label"]) > 64):
-                raise TelegramAddonError("Invalid or duplicate interactive choice")
+                raise TelegramAddonError("Invalid or duplicate choice")
             ids.add(choice["id"])
         if row_layout is None:
             row_layout = [1] * len(choices)
@@ -126,13 +126,13 @@ class TelegramService:
             fingerprint_payload["row_layout"] = row_layout
         private_choices = [{**choice, "token": secrets.token_urlsafe(16)} for choice in choices]
         with self._send_lock:
-            target, token = self.store.active_chat_alias(chat_alias)
-            if target["chat_type"] != "private":
+            alias_record, token = self.store.active_chat_alias(chat_alias)
+            if alias_record["chat_type"] != "private":
                 raise TelegramAddonError("Choice messages require an enabled private chat inbox")
-            fingerprint_payload["sender_ids"] = [target["chat_id"]]
+            fingerprint_payload["sender_ids"] = [alias_record["chat_id"]]
             record, first = self.store.begin_send(
                 chat_alias, "choices", {"text": text, "parse_mode": parse_mode, **fingerprint_payload},
-                idempotency_key, target["binding_id"],
+                idempotency_key, alias_record["binding_id"],
                 {"item_type": response_type, "reference": reference, "choices": private_choices,
                  "expires_in_seconds": expires_in_seconds})
             if not first:
@@ -148,12 +148,12 @@ class TelegramService:
                 index += size
             try:
                 response = self.api.call(token, "sendMessage", {
-                    "chat_id": target["chat_id"], "text": parts[0],
+                    "chat_id": alias_record["chat_id"], "text": parts[0],
                     "reply_markup": {"inline_keyboard": keyboard},
                     **({"parse_mode": parse_mode} if parse_mode else {})})
                 if (not isinstance(response, dict) or type(response.get("message_id")) is not int
                         or response["message_id"] <= 0 or not isinstance(response.get("chat"), dict)
-                        or str(response["chat"].get("id")) != target["chat_id"]):
+                        or str(response["chat"].get("id")) != alias_record["chat_id"]):
                     raise BotApiError("telegram_invalid_response", uncertain=True)
             except BotApiError as exc:
                 return self.store.finish_send(choice_message_id, "unknown" if exc.uncertain else "failed",
@@ -162,7 +162,7 @@ class TelegramService:
 
     def record_callback_update(self, bot_id: str, update_id: int, callback: dict) -> tuple[str, dict | None]:
         # A click can arrive before sendMessage's response is persisted. Wait
-        # for the in-process delivery attempt to settle, then validate in SQLite.
+        # for the in-process send to finish, then validate in SQLite.
         started = perf_counter()
         with self._send_lock:
             acquired = perf_counter()
@@ -172,33 +172,33 @@ class TelegramService:
                 timing_log.info("Telegram callback persistence lock_wait_ms=%.1f durable_ms=%.1f",
                                 (acquired - started) * 1000, (perf_counter() - acquired) * 1000)
 
-    def show_answer(self, token: str, receipt: dict, message: dict) -> None:
+    def show_answer(self, token: str, answer: dict, message: dict) -> None:
         """Best-effort UX only, called after commit and Telegram callback ACK.
 
         Telegram supplies the original rendered text and UTF-16 entities.
         Append literal text without a parse mode, preserving entity offsets.
         Never reconstruct formatting or truncate an existing message.
         """
-        target = {"chat_id": receipt["chat_id"], "message_id": receipt["message_id"],
+        message_address = {"chat_id": answer["chat_id"], "message_id": answer["message_id"],
                   "reply_markup": {"inline_keyboard": []}}
         try:
             original = message.get("text")
             entities = message.get("entities", [])
-            stamp = receipt["received_at"][:19].replace("T", " ") + " UTC"
-            suffix = f"\n\nResponse: {receipt['label']}\n{stamp}"
+            stamp = answer["received_at"][:19].replace("T", " ") + " UTC"
+            suffix = f"\n\nResponse: {answer['label']}\n{stamp}"
             if (isinstance(original, str) and original.strip()
                     and isinstance(entities, list)
                     and utf16_units(original + suffix) <= PART_UNITS):
-                payload = {**target, "text": original + suffix, "entities": entities}
+                payload = {**message_address, "text": original + suffix, "entities": entities}
                 if isinstance(message.get("link_preview_options"), dict):
                     payload["link_preview_options"] = message["link_preview_options"]
                 self.api.call(token, "editMessageText", payload)
                 return
-            logger.warning("Interactive response footer unavailable; removing keyboard only")
+            logger.warning("Choice answer footer unavailable; removing keyboard only")
         except Exception:
             # No content, bot credentials or remote exception details in logs.
-            logger.warning("Interactive response text edit failed; removing keyboard only")
+            logger.warning("Choice answer text edit failed; removing keyboard only")
         try:
-            self.api.call(token, "editMessageReplyMarkup", target)
+            self.api.call(token, "editMessageReplyMarkup", message_address)
         except Exception:
-            logger.warning("Interactive response keyboard removal failed")
+            logger.warning("Choice answer keyboard removal failed")

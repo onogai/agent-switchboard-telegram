@@ -1,4 +1,4 @@
-"""Private SQLite ownership for Telegram bots, chat_aliases and delivery records."""
+"""SQLite storage for Telegram bots, chat aliases, sends and inboxes."""
 from __future__ import annotations
 
 import hashlib
@@ -104,7 +104,7 @@ class Store:
     def add_chat_alias(self, alias: str, bot_id: str, chat_id: str,
                         label: str, chat_type: str) -> dict:
         if not isinstance(alias, str) or not CHAT_ALIAS.fullmatch(alias):
-            raise TelegramAddonError("Destination alias must start with a letter and contain 2-64 lowercase characters")
+            raise TelegramAddonError("Chat alias must start with a letter and contain 2-64 lowercase characters")
         if not isinstance(chat_id, str) or not re.fullmatch(r"-?[0-9]{1,20}", chat_id):
             raise TelegramAddonError("A numeric Telegram chat ID is required")
         if not isinstance(label, str) or not label.strip() or len(label) > 120:
@@ -148,40 +148,40 @@ class Store:
 
     def list_chat_aliases(self, active_only: bool = False) -> list[dict]:
         with self.connect() as db:
-            slugs = [r["alias"] for r in db.execute(
+            aliases = [r["alias"] for r in db.execute(
                 "SELECT d.alias FROM chat_aliases d JOIN bots b ON b.id=d.bot_id "
                 + ("WHERE d.enabled=1 AND b.enabled=1 " if active_only else "")
                 + "ORDER BY d.alias")]
-        return [self.get_chat_alias(alias) for alias in slugs]
+        return [self.get_chat_alias(alias) for alias in aliases]
 
     def chat_alias_impact(self, alias: str) -> dict:
-        dest = self.get_chat_alias(alias)
+        alias_record = self.get_chat_alias(alias)
         with self.connect() as db:
             summaries = db.execute("SELECT COUNT(*) FROM summaries WHERE chat_alias=?",
                                    (alias,)).fetchone()[0]
             sends = db.execute(
                 "SELECT COUNT(*) FROM sends WHERE binding_id=?",
-                (dest["binding_id"],)).fetchone()[0]
-        return {"alias": alias, "binding_id": dest["binding_id"],
-                "bot_id": dest["bot_id"], "chat_id": dest["chat_id"],
+                (alias_record["binding_id"],)).fetchone()[0]
+        return {"alias": alias, "binding_id": alias_record["binding_id"],
+                "bot_id": alias_record["bot_id"], "chat_id": alias_record["chat_id"],
                 "summary_count": summaries, "send_count": sends,
-                "inbox_pending": dest["inbox_pending"],
-                "inbox_enabled": dest["inbox_enabled"]}
+                "inbox_pending": alias_record["inbox_pending"],
+                "inbox_enabled": alias_record["inbox_enabled"]}
 
     @staticmethod
-    def _archive_summaries(db, dest: sqlite3.Row) -> int:
+    def _archive_summaries(db, alias_record: sqlite3.Row) -> int:
         # Retired feature: retain historical rows and their physical binding.
         rows = db.execute("SELECT * FROM summaries WHERE chat_alias=?",
-                          (dest["alias"],)).fetchall()
+                          (alias_record["alias"],)).fetchall()
         for entry in rows:
             db.execute("""INSERT INTO archived_summaries
                 (binding_id,chat_alias,bot_id,chat_id,summary_key,message_id,
                  content_hash,pinned,updated_at,archived_at)
                 VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                (dest["binding_id"], dest["alias"], dest["bot_id"], dest["chat_id"],
+                (alias_record["binding_id"], alias_record["alias"], alias_record["bot_id"], alias_record["chat_id"],
                  entry["summary_key"], entry["message_id"], entry["content_hash"],
                  entry["pinned"], entry["updated_at"], now()))
-        db.execute("DELETE FROM summaries WHERE chat_alias=?", (dest["alias"],))
+        db.execute("DELETE FROM summaries WHERE chat_alias=?", (alias_record["alias"],))
         return len(rows)
 
     @staticmethod
@@ -190,17 +190,17 @@ class Store:
         if not row:
             raise TelegramAddonError("Unknown chat alias")
         if not isinstance(expected_binding_id, str) or row["binding_id"] != expected_binding_id:
-            raise TelegramAddonError("Destination changed since review; refresh and try again")
+            raise TelegramAddonError("Chat alias changed since review; refresh and try again")
         return row
 
     def delete_chat_alias(self, alias: str, expected_binding_id: str) -> dict:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            dest = self._expect_binding(db, alias, expected_binding_id)
-            count = self._archive_summaries(db, dest)
-            discarded = self._delete_inbox_for_binding(db, dest["binding_id"])
+            alias_record = self._expect_binding(db, alias, expected_binding_id)
+            count = self._archive_summaries(db, alias_record)
+            discarded = self._delete_inbox_for_binding(db, alias_record["binding_id"])
             db.execute("UPDATE chat_bindings SET retired_at=? WHERE id=?",
-                       (now(), dest["binding_id"]))
+                       (now(), alias_record["binding_id"]))
             db.execute("DELETE FROM chat_aliases WHERE alias=?", (alias,))
         return {"deleted": True, "alias": alias, "retired_binding_id": expected_binding_id,
                 "archived_summaries": count, "discarded_pending": discarded}
@@ -224,12 +224,12 @@ class Store:
             if not active_bot or not active_bot["enabled"]:
                 raise TelegramAddonError("Bot is unavailable")
             if old["bot_id"] == bot_id and old["chat_id"] == chat_id:
-                raise TelegramAddonError("Destination already points to this chat")
+                raise TelegramAddonError("Chat alias already points to this chat")
             used = db.execute("""SELECT alias FROM chat_aliases
                 WHERE bot_id=? AND chat_id=? AND alias<>?""",
                 (bot_id, chat_id, alias)).fetchone()
             if used:
-                raise TelegramAddonError("Chat already belongs to chat_alias " + used["alias"])
+                raise TelegramAddonError("Chat already belongs to chat alias " + used["alias"])
             self._archive_summaries(db, old)
             discarded = self._delete_inbox_for_binding(db, old["binding_id"])
             db.execute("UPDATE chat_bindings SET retired_at=? WHERE id=?",
@@ -254,10 +254,10 @@ class Store:
         return self.get_chat_alias(alias)
 
     def active_chat_alias(self, alias: str) -> tuple[dict, str]:
-        dest = self.get_chat_alias(alias)
-        if not dest["enabled"] or not dest["bot_enabled"]:
-            raise TelegramAddonError("Destination is disabled")
-        return dest, self.bot_token(dest["bot_id"])
+        alias_record = self.get_chat_alias(alias)
+        if not alias_record["enabled"] or not alias_record["bot_enabled"]:
+            raise TelegramAddonError("Chat alias is disabled")
+        return alias_record, self.bot_token(alias_record["bot_id"])
 
     def begin_send(self, chat_alias: str, operation: str, payload: dict,
               key: str | None, binding_id: str | None = None,
@@ -272,13 +272,13 @@ class Store:
             fingerprints.add(send_request_hash(fingerprint_operation, chat_alias, {**payload, "policy": "per_sender"}))
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            route = db.execute("SELECT * FROM chat_aliases WHERE alias=?",
+            alias_record = db.execute("SELECT * FROM chat_aliases WHERE alias=?",
                                (chat_alias,)).fetchone()
-            if route is None:
+            if alias_record is None:
                 raise TelegramAddonError("Unknown chat alias")
-            if binding_id is not None and route["binding_id"] != binding_id:
-                raise TelegramAddonError("Destination binding changed; retry with fresh route")
-            binding_id = route["binding_id"]
+            if binding_id is not None and alias_record["binding_id"] != binding_id:
+                raise TelegramAddonError("Chat binding changed; retry with current alias")
+            binding_id = alias_record["binding_id"]
             if choice_message is not None:
                 inbox = self._active_inbox(db, chat_alias)
             scoped_key = f"{binding_id}:{key}" if key else None
@@ -305,11 +305,11 @@ class Store:
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (send_id, chat_alias, operation, scoped_key, fingerprint,
                  "in_progress", now(), now(), binding_id,
-                 route["bot_id"], route["chat_id"], key))
+                 alias_record["bot_id"], alias_record["chat_id"], key))
             if choice_message is not None:
                 self._delete_expired_choice_messages(db)
                 if db.execute("SELECT COUNT(*) FROM choice_messages").fetchone()[0] >= MAX_CHOICE_MESSAGES:
-                    raise TelegramAddonError("Interactive request capacity reached")
+                    raise TelegramAddonError("Choice message capacity reached")
                 db.execute("""INSERT INTO choice_messages
                     (id,item_type,reference,choices,inbox_id,expires_at)
                     VALUES(?,?,?,?,?,?)""", (send_id, choice_message["item_type"],
@@ -334,7 +334,7 @@ class Store:
                error_code: str | None = None, telegram_error_code: int | None = None,
                description: str | None = None) -> dict:
         if status not in {"accepted", "failed", "unknown", "partial"}:
-            raise TelegramAddonError("Invalid delivery status")
+            raise TelegramAddonError("Invalid send status")
         with self.connect() as db:
             db.execute("UPDATE sends SET status=?,message_ids=?,parts_sent=?,error_code=?,telegram_error_code=?,error_description=?,updated_at=? "
                        "WHERE id=?", (status, json.dumps(ids), len(ids), error_code, telegram_error_code, description, now(), send_id))
@@ -364,14 +364,14 @@ class Store:
             return row["next_offset"]
 
     def record_update(self, bot_id: str, update_id: int, chat: dict | None,
-                                inbound: dict | None = None) -> bool:
+                                text_message: dict | None = None) -> bool:
         """Commit inbox/discovery and offset together; False means backpressure."""
-        return self._record_update(bot_id, update_id, chat, inbound, None)[0] != "full"
+        return self._record_update(bot_id, update_id, chat, text_message, None)[0] != "full"
 
     def record_callback_update(self, bot_id: str, update_id: int, callback: dict) -> tuple[str, dict | None]:
         return self._record_update(bot_id, update_id, None, None, callback)
 
-    def _record_update(self, bot_id, update_id, chat, inbound, callback) -> tuple[str, dict | None]:
+    def _record_update(self, bot_id, update_id, chat, text_message, callback) -> tuple[str, dict | None]:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             cursor = db.execute(
@@ -384,7 +384,7 @@ class Store:
                 outcome, receipt = self._store_choice_response(db, bot_id, update_id, callback, stamp)
                 if outcome == "full":
                     return outcome, None
-            elif inbound and not self._store_text_message(db, bot_id, update_id, inbound, stamp):
+            elif text_message and not self._store_text_message(db, bot_id, update_id, text_message, stamp):
                 # Commit the overflow marker without settling this update.
                 return "full", None
             if chat:
@@ -423,28 +423,28 @@ class Store:
         discarded = 0
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            route = self._expect_binding(db, chat_alias, expected_binding_id)
-            if route["chat_type"] != "private" or not re.fullmatch(r"[1-9][0-9]{0,19}", route["chat_id"]):
+            alias_record = self._expect_binding(db, chat_alias, expected_binding_id)
+            if alias_record["chat_type"] != "private" or not re.fullmatch(r"[1-9][0-9]{0,19}", alias_record["chat_id"]):
                 raise TelegramAddonError("Inbox is available only for private chats")
             if enabled:
-                bot = db.execute("SELECT enabled FROM bots WHERE id=?", (route["bot_id"],)).fetchone()
-                if not route["enabled"] or not bot or not bot["enabled"]:
-                    raise TelegramAddonError("Destination is disabled")
+                bot = db.execute("SELECT enabled FROM bots WHERE id=?", (alias_record["bot_id"],)).fetchone()
+                if not alias_record["enabled"] or not bot or not bot["enabled"]:
+                    raise TelegramAddonError("Chat alias is disabled")
                 existing = db.execute("""SELECT * FROM inboxes
                     WHERE bot_id=? AND chat_id=? AND sender_id=?""",
-                    (route["bot_id"], route["chat_id"], route["chat_id"])).fetchone()
+                    (alias_record["bot_id"], alias_record["chat_id"], alias_record["chat_id"])).fetchone()
                 if existing:
-                    if existing["binding_id"] != route["binding_id"]:
+                    if existing["binding_id"] != alias_record["binding_id"]:
                         raise TelegramAddonError("Detached legacy inbox: delete it through private Admin before enabling")
                 else:
                     if db.execute("SELECT COUNT(*) FROM inboxes").fetchone()[0] >= MAX_INBOXES:
                         raise TelegramAddonError("Inbox capacity reached")
                     db.execute("""INSERT INTO inboxes
                         (id,bot_id,chat_id,sender_id,created_at,binding_id)
-                        VALUES(?,?,?,?,?,?)""", (uuid.uuid4().hex, route["bot_id"],
-                        route["chat_id"], route["chat_id"], int(time.time()), route["binding_id"]))
+                        VALUES(?,?,?,?,?,?)""", (uuid.uuid4().hex, alias_record["bot_id"],
+                        alias_record["chat_id"], alias_record["chat_id"], int(time.time()), alias_record["binding_id"]))
             else:
-                discarded = self._delete_inbox_for_binding(db, route["binding_id"])
+                discarded = self._delete_inbox_for_binding(db, alias_record["binding_id"])
         return {**self.get_chat_alias(chat_alias), "discarded_pending": discarded}
 
     def list_inboxes_for_admin(self) -> dict:
@@ -488,29 +488,29 @@ class Store:
         return inbox
 
     @staticmethod
-    def _store_text_message(db, bot_id, update_id, event, stamp) -> bool:
-        if event["chat_type"] != "private" or event["sender_id"] != event["chat_id"]:
+    def _store_text_message(db, bot_id, update_id, message, stamp) -> bool:
+        if message["chat_type"] != "private" or message["sender_id"] != message["chat_id"]:
             return True
         inbox = db.execute("""SELECT s.id FROM inboxes s JOIN bots b ON b.id=s.bot_id
             JOIN chat_aliases d ON d.binding_id=s.binding_id AND d.bot_id=s.bot_id
                 AND d.chat_id=s.chat_id AND d.chat_type='private' AND d.enabled=1
             WHERE s.bot_id=? AND s.chat_id=? AND s.sender_id=? AND b.enabled=1
             AND s.created_at<=?""",
-            (bot_id, event["chat_id"], event["sender_id"], event["message_date"])).fetchone()
+            (bot_id, message["chat_id"], message["sender_id"], message["message_date"])).fetchone()
         if not inbox:
             return True
         if db.execute("""SELECT 1 FROM inbox_items WHERE bot_id=? AND chat_id=? AND message_id=?
                       AND item_type='text'""",
-                      (bot_id, event["chat_id"], event["message_id"])).fetchone():
+                      (bot_id, message["chat_id"], message["message_id"])).fetchone():
             return True
         if not Store._inbox_has_room(db, bot_id, stamp):
             return False
         db.execute("""INSERT INTO inbox_items
             (id,inbox_id,bot_id,chat_id,sender_id,chat_type,update_id,message_id,
              message_date,item_type,text,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (uuid.uuid4().hex, inbox["id"], bot_id, event["chat_id"], event["sender_id"],
-             event["chat_type"], update_id, event["message_id"], event["message_date"],
-             "text", event["text"], stamp))
+            (uuid.uuid4().hex, inbox["id"], bot_id, message["chat_id"], message["sender_id"],
+             message["chat_type"], update_id, message["message_id"], message["message_date"],
+             "text", message["text"], stamp))
         return True
 
     @staticmethod
@@ -523,13 +523,13 @@ class Store:
         return False
 
     @staticmethod
-    def _store_choice_response(db, bot_id, update_id, event, stamp):
-        # Callback data only selects an existing request and choice. Authority
-        # comes from the confirmed delivery, binding and current inbox generation.
-        if (not event.get("choice_message_id") or event["chat_type"] != "private"
-                or event["sender_id"] != event["chat_id"]):
+    def _store_choice_response(db, bot_id, update_id, callback, stamp):
+        # Callback data only selects an existing choice message and choice. Authorization
+        # comes from the accepted send, binding and current inbox ID.
+        if (not callback.get("choice_message_id") or callback["chat_type"] != "private"
+                or callback["sender_id"] != callback["chat_id"]):
             return "ignored", None
-        request = db.execute("""SELECT r.*,l.binding_id,l.bot_id,l.chat_id,l.message_ids,
+        choice_message = db.execute("""SELECT r.*,l.binding_id,l.bot_id,l.chat_id,l.message_ids,
                 d.chat_type FROM choice_messages r
             JOIN sends l ON l.id=r.id
             JOIN chat_aliases d ON d.binding_id=l.binding_id AND d.bot_id=l.bot_id
@@ -537,46 +537,46 @@ class Store:
             JOIN bots b ON b.id=l.bot_id AND b.enabled=1
             WHERE r.id=? AND l.status='accepted' AND l.bot_id=? AND l.chat_id=?
                 AND r.expires_at>?""",
-            (event["choice_message_id"], bot_id, event["chat_id"], int(time.time()))).fetchone()
-        if (not request or json.loads(request["message_ids"]) != [str(event["message_id"])]
-                or request["chat_type"] != event["chat_type"]):
+            (callback["choice_message_id"], bot_id, callback["chat_id"], int(time.time()))).fetchone()
+        if (not choice_message or json.loads(choice_message["message_ids"]) != [str(callback["message_id"])]
+                or choice_message["chat_type"] != callback["chat_type"]):
             return "ignored", None
         inbox = db.execute("""SELECT id FROM inboxes
             WHERE bot_id=? AND chat_id=? AND sender_id=? AND binding_id=?""",
-            (bot_id, event["chat_id"], event["sender_id"], request["binding_id"])).fetchone()
-        if not inbox or request["inbox_id"] != inbox["id"]:
+            (bot_id, callback["chat_id"], callback["sender_id"], choice_message["binding_id"])).fetchone()
+        if not inbox or choice_message["inbox_id"] != inbox["id"]:
             return "ignored", None
-        choices = json.loads(request["choices"])
-        choice = next((c for c in choices if c["token"] == event["choice_token"]), None)
+        choices = json.loads(choice_message["choices"])
+        choice = next((c for c in choices if c["token"] == callback["choice_token"]), None)
         if choice is None:
             return "ignored", None
         if db.execute("""SELECT 1 FROM answered_messages
             WHERE (bot_id=? AND callback_id=?)
                 OR choice_message_id=?""",
-            (bot_id, event["callback_id"], request["id"])).fetchone():
+            (bot_id, callback["callback_id"], choice_message["id"])).fetchone():
             return "duplicate", None
         if db.execute("SELECT 1 FROM inbox_items WHERE bot_id=? AND callback_id=?",
-                      (bot_id, event["callback_id"])).fetchone():
+                      (bot_id, callback["callback_id"])).fetchone():
             return "duplicate", None
         if not Store._inbox_has_room(db, bot_id, stamp):
             return "full", None
         db.execute("""INSERT INTO answered_messages(choice_message_id,inbox_id,bot_id,callback_id)
-            VALUES(?,?,?,?)""", (request["id"], inbox["id"], bot_id, event["callback_id"]))
+            VALUES(?,?,?,?)""", (choice_message["id"], inbox["id"], bot_id, callback["callback_id"]))
         db.execute("""INSERT INTO inbox_items
             (id,inbox_id,bot_id,chat_id,sender_id,chat_type,update_id,message_id,
              message_date,item_type,text,received_at,callback_id,choice_message_id,binding_id,reference,choice_id)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (uuid.uuid4().hex, inbox["id"], bot_id, event["chat_id"], event["sender_id"],
-             event["chat_type"], update_id, event["message_id"], event["message_date"],
-             request["item_type"], "", stamp, event["callback_id"], request["id"],
-             request["binding_id"], request["reference"], choice["id"]))
+            (uuid.uuid4().hex, inbox["id"], bot_id, callback["chat_id"], callback["sender_id"],
+             callback["chat_type"], update_id, callback["message_id"], callback["message_date"],
+             choice_message["item_type"], "", stamp, callback["callback_id"], choice_message["id"],
+             choice_message["binding_id"], choice_message["reference"], choice["id"]))
         return "accepted", {"label": choice["label"], "received_at": stamp,
-                            "chat_id": request["chat_id"], "message_id": event["message_id"]}
+                            "chat_id": choice_message["chat_id"], "message_id": callback["message_id"]}
 
     def read_inbox(self, chat_alias: str | None = None, limit: int = 5,
                    item_type: str | None = None, reference: str | None = None) -> dict:
         if item_type is not None and (not isinstance(item_type, str) or not ITEM_TYPE.fullmatch(item_type)):
-            raise TelegramAddonError("Invalid inbox event type")
+            raise TelegramAddonError("Invalid inbox item type")
         if reference is not None and (not isinstance(reference, str) or not 1 <= len(reference) <= 1024):
             raise TelegramAddonError("Invalid inbox reference")
         if type(limit) is not int or not 1 <= limit <= MAX_READ_ITEMS:
@@ -597,17 +597,17 @@ class Store:
                 (*params, item_type, item_type, reference, reference, limit + 1)).fetchall()
             items = []
             for row in rows[:limit]:
-                event = {k: v for k, v in dict(row).items() if v is not None}
-                if event["item_type"] != "text":
-                    event.pop("text")
-                items.append(event)
+                item = {k: v for k, v in dict(row).items() if v is not None}
+                if item["item_type"] != "text":
+                    item.pop("text")
+                items.append(item)
             return {"bot_ids": bot_ids, "items": items, "more": len(rows) > limit}
 
     def ack_inbox(self, chat_alias: str | None = None, item_ids: list[str] | None = None) -> dict:
         if (not isinstance(item_ids, list) or not 1 <= len(item_ids) <= MAX_READ_ITEMS
                 or any(not isinstance(i, str) or not _INBOX_ID.fullmatch(i) for i in item_ids)
                 or len(set(item_ids)) != len(item_ids)):
-            raise TelegramAddonError("Provide 1-10 distinct inbox event IDs")
+            raise TelegramAddonError("Provide 1-10 distinct inbox item IDs")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if chat_alias is not None:

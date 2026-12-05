@@ -343,6 +343,10 @@ class InteractiveTests(unittest.TestCase):
         self.receiver = TelegramReceiver(self.service)
         retried = self.send("old-policy")
         self.assertEqual(sent["send_id"], retried["send_id"])
+        self.assertEqual("choices", retried["operation"])
+        with self.store.connect() as db:
+            row = db.execute("SELECT operation, request_hash FROM sends WHERE id=?", (sent["send_id"],)).fetchone()
+            self.assertEqual(("choices", old_hash), tuple(row))
         self.assertEqual(1, len(self.api.messages))
         self.poll(self.callback(1), self.callback(2, choice=1))
         answer = self.read()[0]
