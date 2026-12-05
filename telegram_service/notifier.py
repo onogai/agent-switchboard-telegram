@@ -20,7 +20,7 @@ class InboxNotifier:
         self.last_attempt = {}
         self.last_result = {}
 
-    async def _notify(self, client, webhook):
+    async def _notify(self, webhook):
         webhook_id = webhook["webhook_id"]
         # A failed attempt uses the same interval as a successful attempt.
         # No URL, response body or transport exception is logged or returned.
@@ -28,14 +28,17 @@ class InboxNotifier:
         result = {"attempted_at": now()}
         try:
             async with asyncio.timeout(10):
-                async with client.stream("POST", webhook["webhook_url"], content=b"", follow_redirects=False) as response:
-                    result["http_status"] = response.status_code
-                    result["status"] = "ok" if 200 <= response.status_code < 300 else "http_error"
+                # A fresh client keeps cookies and connections local to this attempt.
+                async with httpx.AsyncClient(follow_redirects=False, trust_env=False,
+                                             timeout=5.0) as client:
+                    async with client.stream("POST", webhook["webhook_url"], content=b"") as response:
+                        result["http_status"] = response.status_code
+                        result["status"] = "ok" if 200 <= response.status_code < 300 else "http_error"
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError):
             result["status"] = "request_failed"
         self.last_result[webhook_id] = result
 
-    async def poll_once(self, client, gate_open=lambda: True):
+    async def poll_once(self, gate_open=lambda: True):
         if not gate_open():
             self.last_attempt.clear()
             return
@@ -59,17 +62,15 @@ class InboxNotifier:
                 due.append(webhook)
         # One round at a time; each configured webhook has at most one
         # in-flight request. A slow endpoint cannot block Telegram receiving.
-        await asyncio.gather(*(self._notify(client, w) for w in due))
+        await asyncio.gather(*(self._notify(w) for w in due))
 
     async def run(self, gate_open):
-        async with httpx.AsyncClient(follow_redirects=False, trust_env=False,
-                                     timeout=5.0) as client:
-            while True:
-                if gate_open():
-                    try:
-                        await self.poll_once(client, gate_open)
-                    except sqlite3.Error:
-                        pass  # retry local state on the next round
-                else:
-                    self.last_attempt.clear()
-                await asyncio.sleep(1)
+        while True:
+            if gate_open():
+                try:
+                    await self.poll_once(gate_open)
+                except sqlite3.Error:
+                    pass  # retry local state on the next round
+            else:
+                self.last_attempt.clear()
+            await asyncio.sleep(1)

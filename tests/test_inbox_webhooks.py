@@ -26,11 +26,17 @@ class InboxWebhookTests(unittest.IsolatedAsyncioTestCase):
         self.requests = []
         self.status = 204
         self.clock = 100
-        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.handle),
-                                        follow_redirects=False, trust_env=False)
+        self.client_class = httpx.AsyncClient
+        self.transport_handler = self.handle
+        self.clients = []
+        client_patch = patch("telegram_service.notifier.httpx.AsyncClient", side_effect=self.make_client)
+        client_patch.start()
+        self.addCleanup(client_patch.stop)
 
-    async def asyncTearDown(self):
-        await self.client.aclose()
+    def make_client(self, **kwargs):
+        client = self.client_class(transport=httpx.MockTransport(self.transport_handler), **kwargs)
+        self.clients.append(client)
+        return client
 
     def handle(self, request):
         self.requests.append(request)
@@ -47,7 +53,7 @@ class InboxWebhookTests(unittest.IsolatedAsyncioTestCase):
     async def tick(self, advance=0):
         self.clock += advance
         with patch("telegram_service.notifier.time.monotonic", return_value=self.clock):
-            await self.notifier.poll_once(self.client)
+            await self.notifier.poll_once()
 
     async def test_empty_signal_filter_repeat_and_ack(self):
         self.add(item_type="text")
@@ -126,8 +132,8 @@ class InboxWebhookTests(unittest.IsolatedAsyncioTestCase):
                 raise httpx.InvalidURL("private URL")
             return httpx.Response(204)
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-            await self.notifier.poll_once(client)
+        self.transport_handler = handle
+        await self.notifier.poll_once()
         self.assertEqual("request_failed", self.notifier.last_result[failed["webhook_id"]]["status"])
         self.assertEqual("request_failed", self.notifier.last_result[invalid["webhook_id"]]["status"])
         self.assertEqual("ok", self.notifier.last_result[healthy["webhook_id"]]["status"])
@@ -147,20 +153,43 @@ class InboxWebhookTests(unittest.IsolatedAsyncioTestCase):
             return rows
 
         with patch.object(self.store, "list_inbox_webhooks", side_effect=close_after_read):
-            await self.notifier.poll_once(self.client, lambda: gate)
+            await self.notifier.poll_once(lambda: gate)
         self.assertEqual([], self.requests)
         gate = True
-        await self.notifier.poll_once(self.client, lambda: gate)
+        await self.notifier.poll_once(lambda: gate)
         self.assertEqual(1, len(self.requests))
 
-    async def test_redirect_never_followed_even_with_client_default(self):
+    async def test_redirect_never_followed(self):
         self.add()
         self.message(1)
         self.status = 302
-        async with httpx.AsyncClient(transport=httpx.MockTransport(self.handle),
-                                     follow_redirects=True) as client:
-            await self.notifier.poll_once(client)
+        await self.notifier.poll_once()
         self.assertEqual(1, len(self.requests))
+
+    async def test_attempts_do_not_share_cookies(self):
+        self.add(url="http://same/hook/a")
+        self.add(url="http://same/hook/b")
+        self.message(1)
+
+        def handle(request):
+            self.requests.append(request)
+            return httpx.Response(204, headers={"Set-Cookie": "session=private; Path=/"})
+
+        self.transport_handler = handle
+        await self.tick()
+        await self.tick(60)
+        self.assertEqual(4, len(self.requests))
+        self.assertEqual(4, len(self.clients))
+        self.assertTrue(all(client.is_closed for client in self.clients))
+        self.assertTrue(all("cookie" not in request.headers for request in self.requests))
+
+    async def test_real_invalid_url_does_not_stop_healthy_webhook(self):
+        invalid = self.add(url="http://☃/hook")
+        healthy = self.add(url="http://good/hook")
+        self.message(1)
+        await self.tick()
+        self.assertEqual("request_failed", self.notifier.last_result[invalid["webhook_id"]]["status"])
+        self.assertEqual("ok", self.notifier.last_result[healthy["webhook_id"]]["status"])
 
     async def test_validation(self):
         for url in ("file:///etc/passwd", "http://a:b@host/hook", "https://host/#x", "http://host:99999", "http://host/a b"):

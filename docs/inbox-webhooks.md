@@ -17,7 +17,8 @@ exist, it sends a POST with an empty body, no item IDs, alias, data, or
 instructions. It repeats after the configured interval while items remain.
 No retry queue or receipt: HTTP success does not acknowledge items. HTTP
 failure uses the same interval. No redirects, environment proxies or response
-body processing; HTTP(S), private service addresses are allowed. HTTP client
+body processing; HTTP(S), private service addresses are allowed. Each attempt
+uses a fresh HTTP client, so cookies and connections are not shared. HTTP client
 INFO URL logging is disabled because trigger URLs can contain tokens. The receiver
 gate also stops the notifier. Temporary bot/alias disable suspends notifications;
 re-enable resumes. Inbox deletion, rebind or alias deletion removes its webhooks
