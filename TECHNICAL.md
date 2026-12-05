@@ -3,8 +3,7 @@
 ## Ownership and interfaces
 
 This repository owns the Telegram process, bot API client, encrypted bot token
-storage, chat discovery, named destinations, delivery records and summary
-management. Gateway Core owns OAuth, source configuration, public tool
+storage, chat discovery, named destinations and delivery records. Gateway Core owns OAuth, source configuration, public tool
 contracts and grants. Manager owns the browser PIN/session/CSRF and proxies
 the private Telegram administration API. Task Queue can send Telegram
 messages through the registered MCP tools; it does not read Telegram SQLite.
@@ -22,30 +21,11 @@ Generate a fresh Fernet key for **new** installations only:
 `python3 -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`
 (with `cryptography` installed). Production must preserve its existing key.
 
-## Managed add-on migration path
-
-The repo also ships an isolated schema-v2 Compose/manifest and a guarded offline
-`scripts/adopt_existing.py` importer. It preserves the real legacy bot-token
-encryption key, Admin token, stored IDs, idempotency records and summaries.
-The new managed instance has no discovery polling until its
-`state/database/discovery.enabled` gate file exists. The old and new SQLite
-databases must never run as concurrent delivery owners. Manager's existing
-legacy URL must be repointed at `http://addon-telegramhub:8781` at cutover;
-the Switchboard Core production Compose now supports the
-`SWITCHBOARD_TELEGRAM_SERVICE_URL` override.
-
-For the exact staged install, freeze, backup, import, cutover, Manager routing,
-verification and rollback procedure see [MIGRATION.md](MIGRATION.md).
-**Repository support does not imply that production has been migrated.**
-
 ## Runtime behavior
 
 The HTTP MCP exports `list_destinations`, `telegram_send`,
-`telegram_upsert_summary`, `telegram_inbox_read`, `telegram_inbox_ack`,
-`telegram_send_interactive` and `send_telegram`. The last tool is a
-compatibility shim using `TELEGRAM_DEFAULT_DESTINATION` and should not be
-mistaken for the removed legacy Gateway source. The modern production
-source is `telegramhub`; grants and stable names are stored in Gateway.
+`telegram_inbox_read`, `telegram_inbox_ack` and `telegram_send_interactive`.
+The managed source grants and stable names are stored in Gateway.
 
 The single receiver polls Telegram getUpdates for discovery when no conflicting
 webhook exists. Long polling requests wait up to 30 seconds server-side
@@ -88,65 +68,23 @@ request can mean the message was delivered. An unknown outcome must not
 trigger a blind resend. Keys are scoped to destination bindings to avoid
 reuse across a rebind.
 
-`telegram_upsert_summary` stores one message per destination/key,
-updates its content and can pin it. Content persistence and pin result are
-separate: a pin rejection can return `status: partial` while
-`content_saved: true`. Do **not** resend or regenerate the summary in that
-case. Manager exposes `/internal/summary/status`,
-`/internal/summary/permissions` and `/internal/summary/pin` for
-diagnosing rights and retrying **pin only**. The API requests require the
-private service token; Manager also enforces its own browser CSRF/session.
-
 ## Formatting
 
-Modern `telegram_send` and `telegram_upsert_summary` tools accept optional
+`telegram_send` accepts optional
 `parse_mode="HTML"` (omitted means backwards-compatible plain text).
-Formatting is included in delivery idempotency and summary change detection.
+Formatting is included in delivery idempotency.
 Long HTML sends split at visible text boundaries with balanced tags;
 malformed HTML is rejected before the first API call. Telegram can still
 reject unsupported attributes or invalid links; errors are reported rather
 than blindly retried. HTML-escape untrusted text at the source.
 
-The legacy `send_telegram` compatibility tool remains plain text.
+## Managed deployment
 
-## Current production and deployment boundary
-
-As of 18 November 2026, Telegram is already running independently with its
-existing image and original SQLite path under the Switchboard production
-root. The Core/Queue modular cutover deliberately **did not** rebuild or
-replace the Telegram process. Core's `compose.yaml` contains an optional
-Telegram service profile that should remain inert until a targeted
-Telegram cutover is planned.
-
-A Git merge or green test run is **not** a deployment. The standalone
-`compose.yaml` in this repository is for isolated staging; do not launch
-it using the production project name/state, and never run global Compose
-up/down or `--remove-orphans` on the live stack. The historical
-`deploy-telegram.sh` instructions from the retired monorepo are obsolete.
-
-### Targeted production cutover checklist (not yet performed)
-
-1. Record the currently running Telegram container ID, image digest,
-   configuration and private networks, as well as its Docker Compose owner.
-2. Verify the new image's `/mcp/`, `/internal/*`, health and tool contracts;
-   refresh Core tool schemas for the intentional T3 argument change. Use
-   isolated automated tests before any explicitly approved live acceptance.
-3. Check SQLite migration with the offline preflight below. It uses SQLite's
-   online backup API to create a consistent **temporary copy**, validates the
-   encryption key, applies current schema migrations only to the copy, and
-   compares pre-/post-migration protected row data. Retain a separate durable
-   matched backup (including rollback image/config and the original key).
-4. Verify the service's container UID/GID can access the existing state,
-   and preserve the exact original `TELEGRAM_ENCRYPTION_KEY`,
-   `TELEGRAM_ADMIN_TOKEN`, mounted paths, DNS name and network aliases.
-5. Validate a selected-service Compose config and rollback plan; schedule
-   a single controlled container replacement. Do not recreate Core,
-   Manager, Queue or unrelated upstreams.
-6. After cutover, verify /health, source discovery and public contracts,
-   management API through Manager, Telegram discovery receiver status and
-   saved destinations. Exercise real sending only with explicit approval.
-7. Keep the matched old image/config and SQLite backup until explicitly
-   retiring rollback.
+Use the schema-v2 Switchboard installer to update the selected add-on. Keep the
+SQLite state, stable Fernet key, private network and discovery gate. Never run
+two receivers for the same bot. Use a disposable staging database for tests.
+Retired summary metadata is preserved and archived on destination rebind/delete;
+there are no summary tools or maintenance endpoints.
 
 ## Testing
 
@@ -164,7 +102,7 @@ key supplied through the private environment (never print or paste the key):
 ```bash
 # Run with permission to read the existing SQLite and its WAL:
 python3 scripts/preflight_sqlite.py \
-  --db /home/onogai/nogai-mcp-homelab/state/telegram/telegram.sqlite3
+  --db /path/to/managed/telegram.sqlite3
 ```
 
 This reads the specified database with SQLite `mode=ro`, creates an online

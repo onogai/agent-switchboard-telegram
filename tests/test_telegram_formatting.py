@@ -9,7 +9,7 @@ from cryptography.fernet import Fernet
 from telegram_service.formatting import split_html, format_parts, units
 from telegram_service.service import TelegramDelivery
 from telegram_service.store import Store, DeliveryError
-from telegram_service.app import telegram_send, telegram_upsert_summary
+from telegram_service.app import telegram_send
 import telegram_service.app as app_module
 
 
@@ -25,8 +25,6 @@ class FakeBot:
             return {"id": -10012345, "type": "channel"}
         if method == "sendMessage":
             return {"message_id": 100 + len([call for call in self.calls if call[0] == "sendMessage"])}
-        if method in {"editMessageText", "pinChatMessage"}:
-            return {"message_id": payload["message_id"]}
         raise AssertionError(method)
 
 
@@ -89,33 +87,14 @@ class FormattingTests(unittest.TestCase):
                     self.service.send("news", bad, parse_mode=mode)
         self.assertEqual([], self.calls("sendMessage"))
 
-    def test_summary_format_change_edits_existing_message(self):
-        a = self.service.summary("news", "daily", "<b>Market</b>", False)
-        b = self.service.summary("news", "daily", "<b>Market</b>", False, "HTML")
-        c = self.service.summary("news", "daily", "<b>Market</b>", False, "HTML")
-        self.assertEqual(a["message_id"], b["message_id"])
-        self.assertFalse(b["unchanged"])
-        self.assertTrue(c["unchanged"])
-        self.assertEqual("HTML", self.calls("editMessageText")[0]["parse_mode"])
-        self.assertEqual(1, len(self.calls("sendMessage")))
-        self.assertEqual(1, len(self.calls("editMessageText")))
-
-    def test_summary_rendered_length_guard(self):
-        with self.assertRaises(DeliveryError):
-            self.service.summary("news", "too-long", "<b>" + "😀" * 2049 + "</b>", parse_mode="HTML")
-        self.assertFalse(self.calls("sendMessage"))
-
     def test_mcp_contract_accepts_html(self):
         original = app_module._service
         app_module._service = self.service
         try:
             a = asyncio.run(telegram_send("news", "<b>Hello</b>", parse_mode="HTML"))
-            b = asyncio.run(telegram_upsert_summary("news", "daily", "<i>News</i>",
-                                                     pin=False, parse_mode="HTML"))
         finally:
             app_module._service = original
         self.assertEqual("accepted", a["status"])
-        self.assertEqual("accepted", b["status"])
         self.assertEqual("HTML", self.calls("sendMessage")[-1]["parse_mode"])
 
 

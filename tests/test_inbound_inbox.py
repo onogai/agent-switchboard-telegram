@@ -211,7 +211,9 @@ class InboxTests(unittest.TestCase):
             self.events("a" * 32)
 
     def test_additive_migration_defaults_off(self):
-        self.store.save_summary("test", "k", "55", "hash", False)
+        with self.store.connect() as db:
+            db.execute("INSERT INTO summaries VALUES(?,?,?,?,?,?)",
+                       ("test", "k", "55", "hash", 0, "2026-11-15"))
         delivery, _ = self.store.begin("test", "send", {"text": "hello"}, "key")
         self.poll(update(1))
         with self.store.connect() as db:
@@ -221,7 +223,8 @@ class InboxTests(unittest.TestCase):
         restored = Store(self.path, self.key)
         self.assertEqual("fake-token", restored.bot_token("101"))
         self.assertEqual(2, restored.discovery_offset("101"))
-        self.assertEqual("55", restored.summary("test", "k")["message_id"])
+        with restored.connect() as db:
+            self.assertEqual("55", db.execute("SELECT message_id FROM summaries WHERE destination=?", ("test",)).fetchone()[0])
         self.assertEqual(delivery["delivery_id"], restored.recent()[0]["delivery_id"])
         self.assertEqual("123", restored.get_destination("test")["chat_id"])
         self.assertEqual([], restored.inbox_admin()["scopes"])
