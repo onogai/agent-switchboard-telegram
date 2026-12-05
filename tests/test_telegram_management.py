@@ -10,7 +10,7 @@ import httpx
 from cryptography.fernet import Fernet
 
 import telegram_service.app as module
-from telegram_service.service import TelegramDelivery
+from telegram_service.service import TelegramService
 from telegram_service.store import Store
 
 
@@ -36,7 +36,7 @@ class ManagementContract(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.temp.cleanup)
         self.api = FakeAPI()
         self.store = Store(Path(self.temp.name) / "data.sqlite3", Fernet.generate_key().decode())
-        self.service = TelegramDelivery(self.store, self.api)
+        self.service = TelegramService(self.store, self.api)
         self.old = module._service
         module._service = self.service
         self.addCleanup(setattr, module, "_service", self.old)
@@ -52,7 +52,7 @@ class ManagementContract(unittest.IsolatedAsyncioTestCase):
         return {"Authorization": "Bearer " + self.secret}
 
     async def test_authentication_guards_all_admin_operations(self):
-        for path in ("status", "bots", "destinations", "deliveries"):
+        for path in ("status", "bots", "chat_aliases", "sends"):
             response = await self.client.get("/internal/" + path)
             self.assertEqual(401, response.status_code, path)
         response = await self.client.post("/internal/bots",
@@ -66,42 +66,42 @@ class ManagementContract(unittest.IsolatedAsyncioTestCase):
                                      json={"token": "secret_token", "label": "Main"})
         self.assertEqual(200, bot.status_code, bot.text)
         self.assertEqual("111", bot.json()["id"])
-        dest = await self.client.post("/internal/destinations", headers=self.auth(),
-                                      json={"slug": "news", "label": "News", "bot_id": "111",
+        dest = await self.client.post("/internal/chat_aliases", headers=self.auth(),
+                                      json={"alias": "news", "label": "News", "bot_id": "111",
                                             "chat_id": "-100123"})
         self.assertEqual(200, dest.status_code, dest.text)
-        self.assertEqual("news", dest.json()["slug"])
-        listed = await self.client.get("/internal/destinations", headers=self.auth())
-        self.assertEqual(1, len(listed.json()["destinations"]))
+        self.assertEqual("news", dest.json()["alias"])
+        listed = await self.client.get("/internal/chat_aliases", headers=self.auth())
+        self.assertEqual(1, len(listed.json()["chat_aliases"]))
         self.assertNotIn("secret_token", listed.text)
         no_confirmation = await self.client.post("/internal/test-send", headers=self.auth(),
-                                                  json={"destination": "news", "text": "Hello"})
+                                                  json={"chat_alias": "news", "text": "Hello"})
         self.assertEqual(400, no_confirmation.status_code)
         result = await self.client.post("/internal/test-send", headers=self.auth(),
-                                        json={"destination": "news", "text": "Hello", "confirm": True})
+                                        json={"chat_alias": "news", "text": "Hello", "confirm": True})
         self.assertEqual(200, result.status_code, result.text)
         self.assertEqual("accepted", result.json()["status"])
         self.assertEqual(1, len(self.api.messages))
-        disabled = await self.client.put("/internal/destinations/news", headers=self.auth(),
+        disabled = await self.client.put("/internal/chat_aliases/news", headers=self.auth(),
                                          json={"enabled": False})
         self.assertEqual(200, disabled.status_code)
         blocked = await self.client.post("/internal/test-send", headers=self.auth(),
-                                         json={"destination": "news", "text": "No", "confirm": True})
+                                         json={"chat_alias": "news", "text": "No", "confirm": True})
         self.assertEqual(400, blocked.status_code)
         self.assertEqual(1, len(self.api.messages))
 
     async def test_no_arbitrary_chat_or_mutation_tool(self):
         self.service.register_bot("secret_token", "Main")
-        self.service.register_destination("news", "111", "-100123", "News")
+        self.service.register_chat_alias("news", "111", "-100123", "News")
         wrong = await self.client.post("/internal/test-send", headers=self.auth(),
-                                       json={"destination": "-100999", "text": "No", "confirm": True})
+                                       json={"chat_alias": "-100999", "text": "No", "confirm": True})
         self.assertEqual(400, wrong.status_code)
-        method = await self.client.delete("/internal/destinations/news", headers=self.auth())
+        method = await self.client.delete("/internal/chat_aliases/news", headers=self.auth())
         self.assertEqual(405, method.status_code)
 
     async def test_discovery_requires_explicit_admin_approval(self):
         self.service.register_bot("secret_token", "Main")
-        self.store.record_discovery_update("111", 10, {
+        self.store.record_update("111", 10, {
             "chat_id": "-100123", "title": "New Channel",
             "chat_type": "channel", "source": "membership", "present": True,
         })
@@ -110,20 +110,20 @@ class ManagementContract(unittest.IsolatedAsyncioTestCase):
         found = await self.client.get("/internal/discovered", headers=self.auth())
         self.assertEqual(200, found.status_code)
         self.assertEqual("New Channel", found.json()["chats"][0]["title"])
-        self.assertFalse(self.store.destinations(True))
+        self.assertFalse(self.store.list_chat_aliases(True))
         ignored = await self.client.put("/internal/discovered/111/-100123",
             headers=self.auth(), json={"ignored": True})
         self.assertEqual(200, ignored.status_code)
         blocked = await self.client.post("/internal/discovered/111/-100123/approve",
-            headers=self.auth(), json={"slug": "news", "label": "News"})
+            headers=self.auth(), json={"alias": "news", "label": "News"})
         self.assertEqual(400, blocked.status_code)
         await self.client.put("/internal/discovered/111/-100123",
             headers=self.auth(), json={"ignored": False})
         approval = await self.client.post("/internal/discovered/111/-100123/approve",
-            headers=self.auth(), json={"slug": "news", "label": "News"})
+            headers=self.auth(), json={"alias": "news", "label": "News"})
         self.assertEqual(200, approval.status_code, approval.text)
-        self.assertEqual("news", approval.json()["slug"])
-        self.assertEqual(1, len(self.store.destinations(True)))
+        self.assertEqual("news", approval.json()["alias"])
+        self.assertEqual(1, len(self.store.list_chat_aliases(True)))
 
     async def test_retired_summary_routes_are_not_served(self):
         for route in ("status", "permissions", "pin"):
@@ -132,12 +132,12 @@ class ManagementContract(unittest.IsolatedAsyncioTestCase):
 
     async def test_destination_rebind_and_delete_auth_guards(self):
         self.service.register_bot("secret_token", "Main")
-        self.service.register_destination("news", "111", "-100123", "News")
-        binding = self.store.get_destination("news")["binding_id"]
-        self.store.record_discovery_update("111", 10, {
+        self.service.register_chat_alias("news", "111", "-100123", "News")
+        binding = self.store.get_chat_alias("news")["binding_id"]
+        self.store.record_update("111", 10, {
             "chat_id": "-10098765", "title": "News SG",
             "chat_type": "supergroup", "source": "membership", "present": True})
-        base = "/internal/destinations/news/"
+        base = "/internal/chat_aliases/news/"
         self.assertEqual(401, (await self.client.get(base + "impact")).status_code)
         impact = await self.client.get(base + "impact", headers=self.auth())
         self.assertEqual(200, impact.status_code)
@@ -162,7 +162,7 @@ class ManagementContract(unittest.IsolatedAsyncioTestCase):
             "expected_binding_id": fresh, "confirm": True})
         self.assertEqual(200, deleted.status_code)
         self.assertTrue(deleted.json()["deleted"])
-        self.assertEqual(0, len(self.store.destinations()))
+        self.assertEqual(0, len(self.store.list_chat_aliases()))
 
 
 

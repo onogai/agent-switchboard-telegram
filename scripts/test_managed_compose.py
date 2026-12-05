@@ -38,7 +38,7 @@ def main() -> None:
         assert svc["networks"]["addons"]["aliases"] == ["addon-telegramhub"]
         assert value["networks"]["addons"]["external"] is True
         assert value["networks"]["addons"]["name"] == "switchboard-test-private"
-        assert svc["environment"]["TELEGRAM_DISCOVERY_GATE_FILE"] == "/data/discovery.enabled"
+        assert svc["environment"]["TELEGRAM_RECEIVER_GATE_FILE"] == "/data/receiver.enabled"
         assert svc["environment"]["TELEGRAM_DB_PATH"] == "/data/telegram.sqlite3"
         assert len(svc["volumes"]) == 3
         mounts = {m["target"]: m for m in svc["volumes"]}
@@ -48,7 +48,7 @@ def main() -> None:
             m = mounts["/run/addon-secrets/" + name]
             assert m["source"] == str(state / "secrets" / name)
             assert m["read_only"] is True
-        print("PASS managed Telegram v2 Compose isolation, secrets, state and gated discovery")
+        print("PASS managed Telegram v2 Compose isolation, secrets, state and gated receiver")
 
 
 if __name__ == "__main__":

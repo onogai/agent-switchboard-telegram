@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from legacy_fixture import to_legacy_schema
 
 from cryptography.fernet import Fernet
 from telegram_service.store import Store
@@ -25,13 +26,13 @@ class TelegramPreflightTests(unittest.TestCase):
         self.key = Fernet.generate_key().decode()
         self.store = Store(self.path, self.key)
         self.store.add_bot("123", "testbot", "Bot", "sensitive-bot-token")
-        self.store.add_destination("news", "123", "-100123456", "News", "channel")
+        self.store.add_chat_alias("news", "123", "-100123456", "News", "channel")
 
     def test_live_file_is_unchanged_and_preserves_records(self):
         before = self.path.read_bytes()
         result = preflight.audit(self.path, self.key)
         self.assertEqual(1, result["bots"])
-        self.assertEqual(1, result["destinations"])
+        self.assertEqual(1, result["chat_aliases"])
         self.assertEqual(before, self.path.read_bytes())
 
     def test_direct_cli_works_without_pythonpath_from_other_cwd(self):
@@ -53,6 +54,7 @@ class TelegramPreflightTests(unittest.TestCase):
     def test_snapshot_validates_legacy_additive_migration(self):
         # Remove the recently added tables/columns from a disposable source
         # to exercise migration without modifying the sole source file.
+        to_legacy_schema(self.store)
         with sqlite3.connect(self.path) as db:
             db.execute("DROP TABLE archived_summaries")
             db.execute("DROP TABLE destination_bindings")

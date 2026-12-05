@@ -15,18 +15,20 @@ class TelegramBoundaryTests(unittest.TestCase):
     def test_destination_only_inbound_contract(self):
         from inspect import signature
         from telegram_service.app import (telegram_inbox_read, telegram_inbox_ack,
-                                           telegram_send_interactive)
-        for fn in (telegram_inbox_read, telegram_inbox_ack, telegram_send_interactive):
+                                           telegram_send_choices)
+        for fn in (telegram_inbox_read, telegram_inbox_ack, telegram_send_choices):
             params = signature(fn).parameters
-            self.assertIn("destination", params)
-            self.assertNotIn("scope_id", params)
+            self.assertIn("chat_alias", params)
+            self.assertNotIn("inbox_id", params)
             self.assertNotIn("sender_ids", params)
-        for name in ("destination", "event_type", "context"):
+        for name in ("chat_alias", "item_type", "reference"):
             self.assertIsNone(signature(telegram_inbox_read).parameters[name].default)
-        self.assertIsNone(signature(telegram_inbox_ack).parameters["destination"].default)
+        self.assertIsNone(signature(telegram_inbox_ack).parameters["chat_alias"].default)
         from inspect import Parameter
-        self.assertIs(Parameter.empty, signature(telegram_inbox_ack).parameters["event_ids"].default)
-        self.assertIs(Parameter.empty, signature(telegram_send_interactive).parameters["destination"].default)
+        self.assertIs(Parameter.empty, signature(telegram_inbox_ack).parameters["item_ids"].default)
+        self.assertIs(Parameter.empty, signature(telegram_send_choices).parameters["chat_alias"].default)
+        self.assertIn("response_type", signature(telegram_send_choices).parameters)
+        self.assertNotIn("policy", signature(telegram_send_choices).parameters)
 
     def test_no_gateway_import_and_mcp_catalog(self):
         blocker = RejectCore()
@@ -35,8 +37,8 @@ class TelegramBoundaryTests(unittest.TestCase):
             from telegram_service.app import mcp
             catalog = asyncio.run(mcp.list_tools())
             self.assertEqual({t.name for t in catalog},
-                             {"list_destinations", "telegram_send",
-                              "telegram_inbox_read", "telegram_inbox_ack", "telegram_send_interactive"})
+                             {"list_chat_aliases", "telegram_send",
+                              "telegram_inbox_read", "telegram_inbox_ack", "telegram_send_choices"})
             self.assertFalse(any(s == "gateway" or s.startswith("gateway.")
                                  for s in sys.modules))
         finally:

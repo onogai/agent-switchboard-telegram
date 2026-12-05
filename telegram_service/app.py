@@ -20,12 +20,12 @@ from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Mount, Route
 
 from .bot_api import BotApiError
-from .discovery import ChatDiscovery
-from .service import TelegramDelivery
-from .store import DeliveryError, Store
+from .receiver import TelegramReceiver
+from .service import TelegramService
+from .store import TelegramAddonError, Store
 
-_service: TelegramDelivery | None = None
-_discovery: ChatDiscovery | None = None
+_service: TelegramService | None = None
+_receiver: TelegramReceiver | None = None
 
 
 def _private_secret(name: str) -> str:
@@ -48,102 +48,102 @@ def _encryption_key() -> str:
     return secret
 
 
-def _discovery_gate_open() -> bool:
-    gate = os.environ.get("TELEGRAM_DISCOVERY_GATE_FILE", "")
+def _receiver_gate_open() -> bool:
+    gate = os.environ.get("TELEGRAM_RECEIVER_GATE_FILE", "")
     if not gate:
         return True  # Legacy deployment has no gate and stays unchanged.
     file = Path(gate)
     return file.is_file() and not file.is_symlink()
 
 
-def _discovery_enabled() -> bool:
-    flag = os.environ.get("TELEGRAM_DISCOVERY_ENABLED", "1").strip()
+def _receiver_enabled() -> bool:
+    flag = os.environ.get("TELEGRAM_RECEIVER_ENABLED", "1").strip()
     if flag not in {"0", "1"}:
-        raise RuntimeError("TELEGRAM_DISCOVERY_ENABLED must be 0 or 1")
+        raise RuntimeError("TELEGRAM_RECEIVER_ENABLED must be 0 or 1")
     return flag == "1"
 
 
-def delivery_service() -> TelegramDelivery:
+def get_service() -> TelegramService:
     global _service
     if _service is None:
-        _service = TelegramDelivery(Store(
+        _service = TelegramService(Store(
             Path(os.environ.get("TELEGRAM_DB_PATH", "/data/telegram.sqlite3")),
             _encryption_key(),
         ))
     return _service
 
 
-def discovery_receiver() -> ChatDiscovery:
-    global _discovery
-    service = delivery_service()
-    if _discovery is None or _discovery.service is not service:
-        _discovery = ChatDiscovery(service)
-    return _discovery
+def get_receiver() -> TelegramReceiver:
+    global _receiver
+    service = get_service()
+    if _receiver is None or _receiver.service is not service:
+        _receiver = TelegramReceiver(service)
+    return _receiver
 
 
-async def poll_discovery_loop():
+async def receiver_loop():
     while True:
         try:
-            if await asyncio.to_thread(discovery_receiver().poll_once, _discovery_gate_open):
+            if await asyncio.to_thread(get_receiver().poll_once, _receiver_gate_open):
                 continue  # getUpdates already waits when there is no work.
         except Exception:
             pass  # Polling is best effort; outbound delivery is independent.
         await asyncio.sleep(5)  # Only idle/disabled, conflicts, full inbox or errors.
 
 
-async def list_destinations() -> dict:
-    """List enabled Telegram destinations preapproved in the private Admin."""
-    return {"destinations": [
-        {"slug": d["slug"], "label": d["label"], "chat_type": d["chat_type"],
-         "inbound_enabled": d["inbound_enabled"]}
-        for d in await asyncio.to_thread(delivery_service().store.destinations, True)
+async def list_chat_aliases() -> dict:
+    """List enabled Telegram chat_aliases preapproved in the private Admin."""
+    return {"chat_aliases": [
+        {"alias": d["alias"], "label": d["label"], "chat_type": d["chat_type"],
+         "inbox_enabled": d["inbox_enabled"]}
+        for d in await asyncio.to_thread(get_service().store.chat_aliases, True)
     ]}
 
 
-async def telegram_send(destination: str, text: str, idempotency_key: str | None = None,
+async def telegram_send(chat_alias: str, text: str, idempotency_key: str | None = None,
                         parse_mode: str | None = None) -> dict:
-    """Publish plain text or Telegram HTML (parse_mode="HTML") to an enabled destination."""
+    """Publish plain text or Telegram HTML (parse_mode="HTML") to an enabled chat_alias."""
     try:
-        delivery = await asyncio.to_thread(delivery_service().send, destination, text,
+        delivery = await asyncio.to_thread(get_service().send, chat_alias, text,
                                            idempotency_key, parse_mode)
-    except DeliveryError as exc:
+    except TelegramAddonError as exc:
         # Expected delivery rejections are safe to expose as MCP tool errors.
         raise ToolError(str(exc)) from None
     # Physical chat identifiers belong to Admin history, not agent-facing MCP.
     return {key: value for key, value in delivery.items()
-            if key not in {"bot_id", "chat_id", "logical_idempotency_key"}}
+            if key not in {"bot_id", "chat_id", "idempotency_key"}}
 
 
-async def telegram_send_interactive(destination: str, text: str, event_type: str,
-                                    context: str, choices: list[dict[str, str]],
+async def telegram_send_choices(chat_alias: str, text: str, response_type: str,
+                                    reference: str, choices: list[dict[str, str]],
                                     idempotency_key: str,
-                                    policy: str = "once", expires_in_seconds: int = 3600,
+                                    expires_in_seconds: int = 3600,
                                     parse_mode: str | None = None,
                                     row_layout: list[int] | None = None) -> dict:
-    """Send choices with optional style and row sizes to an inbound-enabled private destination; no business action."""
+    """Send choices with optional style and row sizes to an inbound-enabled private chat_alias; no business action."""
     try:
-        delivery = await asyncio.to_thread(delivery_service().send_interactive,
-            destination, text, event_type, context, choices, idempotency_key,
-            policy, expires_in_seconds, parse_mode, row_layout)
+        delivery = await asyncio.to_thread(get_service().send_choices,
+            chat_alias, text, response_type, reference, choices, idempotency_key,
+            expires_in_seconds, parse_mode, row_layout)
     except sqlite3.Error:
-        raise DeliveryError("Interactive delivery storage unavailable; do not blindly resend") from None
+        raise TelegramAddonError("Interactive delivery storage unavailable; do not blindly resend") from None
     return {k: v for k, v in delivery.items()
-            if k not in {"bot_id", "chat_id", "logical_idempotency_key"}}
+            if k not in {"bot_id", "chat_id", "idempotency_key"}}
 
 
-async def telegram_inbox_read(destination: str | None = None, limit: int = 5,
-                              event_type: str | None = None, context: str | None = None) -> dict:
-    """Read pending events across active inbound destinations; optional exact filters combine with AND. Never acknowledges."""
+async def telegram_inbox_read(chat_alias: str | None = None, limit: int = 5,
+                              item_type: str | None = None, reference: str | None = None) -> dict:
+    """Read pending items across active inbound chat_aliases; optional exact filters combine with AND. Never acknowledges."""
     try:
-        result = await asyncio.to_thread(delivery_service().store.read_inbox,
-                                         destination, limit, event_type, context)
+        result = await asyncio.to_thread(get_service().store.read_inbox,
+                                         chat_alias, limit, item_type, reference)
     except sqlite3.Error:
-        raise DeliveryError("Inbox storage unavailable") from None
+        raise TelegramAddonError("Inbox storage unavailable") from None
     bot_ids = result.pop("bot_ids")
-    enabled = _discovery_enabled() and _discovery_gate_open()
+    enabled = _receiver_enabled() and _receiver_gate_open()
     states = {}
     for bot_id in bot_ids:
-        state = discovery_receiver().states.get(bot_id, {"state": "not_started"})
+        state = get_receiver().states.get(bot_id, {"state": "not_started"})
         if not enabled:
             state = {"state": "disabled"}
         elif state["state"] == "polling" and (
@@ -151,7 +151,7 @@ async def telegram_inbox_read(destination: str | None = None, limit: int = 5,
             state = {"state": "stale"}
         states[bot_id] = state
     healthy = enabled and all(s["state"] == "polling" for s in states.values())
-    if destination is not None:
+    if chat_alias is not None:
         receiver = states[bot_ids[0]]
     else:
         receiver = {"state": ("disabled" if not enabled else "no_active_destinations" if not bot_ids
@@ -160,20 +160,20 @@ async def telegram_inbox_read(destination: str | None = None, limit: int = 5,
             "receiver": receiver, **result}
 
 
-async def telegram_inbox_ack(event_ids: list[str], destination: str | None = None) -> dict:
-    """Settle explicit successfully handled event IDs across active inbound destinations, optionally one destination; retry is safe."""
+async def telegram_inbox_ack(item_ids: list[str], chat_alias: str | None = None) -> dict:
+    """Settle explicit successfully handled event IDs across active inbound chat_aliases, optionally one chat_alias; retry is safe."""
     try:
-        return await asyncio.to_thread(delivery_service().store.ack_inbox, destination, event_ids)
+        return await asyncio.to_thread(get_service().store.ack_inbox, chat_alias, item_ids)
     except sqlite3.Error:
-        raise DeliveryError("Inbox storage unavailable") from None
+        raise TelegramAddonError("Inbox storage unavailable") from None
 
 
-mcp = FastMCP("Telegram Delivery")
-mcp.tool(list_destinations, annotations=ToolAnnotations(
+mcp = FastMCP("Telegram")
+mcp.tool(list_chat_aliases, annotations=ToolAnnotations(
     read_only_hint=True, destructive_hint=False, open_world_hint=False))
 mcp.tool(telegram_send, annotations=ToolAnnotations(
     read_only_hint=False, destructive_hint=True, open_world_hint=False))
-mcp.tool(telegram_send_interactive, annotations=ToolAnnotations(
+mcp.tool(telegram_send_choices, annotations=ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False))
 mcp.tool(telegram_inbox_read, annotations=ToolAnnotations(
     read_only_hint=True, destructive_hint=False, open_world_hint=False))
@@ -198,12 +198,12 @@ def allowed(request) -> bool:
 
 async def body(request):
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-        raise DeliveryError("JSON content type required")
+        raise TelegramAddonError("JSON content type required")
     if int(request.headers.get("content-length", "0") or "0") > 20000:
-        raise DeliveryError("Request too large")
+        raise TelegramAddonError("Request too large")
     value = await request.json()
     if not isinstance(value, dict):
-        raise DeliveryError("JSON object required")
+        raise TelegramAddonError("JSON object required")
     return value
 
 
@@ -213,7 +213,7 @@ def management(handler):
             return response({"error": "Unauthorized"}, 401)
         try:
             return response(await handler(request))
-        except DeliveryError as exc:
+        except TelegramAddonError as exc:
             return response({"error": str(exc)}, 400)
         except BotApiError as exc:
             return response({"error": exc.code,
@@ -227,134 +227,134 @@ def management(handler):
 
 
 async def status(request):
-    service = delivery_service()
+    service = get_service()
     return {"configured": bool(service.store.list_bots()),
             "bots": len(service.store.list_bots()),
-            "destinations": len(service.store.destinations())}
+            "chat_aliases": len(service.store.list_chat_aliases())}
 
 
 async def bots(request):
-    return {"bots": await asyncio.to_thread(delivery_service().store.list_bots)}
+    return {"bots": await asyncio.to_thread(get_service().store.list_bots)}
 
 
 async def add_bot(request):
     data = await body(request)
     if set(data) != {"token", "label"}:
-        raise DeliveryError("token and label required")
-    return await asyncio.to_thread(delivery_service().register_bot, data["token"], data["label"])
+        raise TelegramAddonError("token and label required")
+    return await asyncio.to_thread(get_service().register_bot, data["token"], data["label"])
 
 
 async def toggle_bot(request):
     data = await body(request)
     if set(data) != {"enabled"}:
-        raise DeliveryError("enabled required")
-    return await asyncio.to_thread(delivery_service().store.set_bot,
+        raise TelegramAddonError("enabled required")
+    return await asyncio.to_thread(get_service().store.set_bot,
                                    request.path_params["bot_id"], data["enabled"])
 
 
 async def discovered(request):
-    service = delivery_service()
+    service = get_service()
     return {"chats": await asyncio.to_thread(service.store.discovered_chats),
-            "receivers": discovery_receiver().states}
+            "receivers": get_receiver().states}
 
 
 async def ignore_discovered(request):
     data = await body(request)
     if set(data) != {"ignored"}:
-        raise DeliveryError("ignored required")
+        raise TelegramAddonError("ignored required")
     return await asyncio.to_thread(
-        delivery_service().store.set_discovered_ignored,
+        get_service().store.set_discovered_ignored,
         request.path_params["bot_id"], request.path_params["chat_id"], data["ignored"])
 
 
 async def approve_discovered(request):
     data = await body(request)
-    if set(data) != {"slug", "label"}:
-        raise DeliveryError("slug and label required")
+    if set(data) != {"alias", "label"}:
+        raise TelegramAddonError("alias and label required")
     bot_id = request.path_params["bot_id"]
     chat_id = request.path_params["chat_id"]
-    candidate = delivery_service().store.discovered_chat(bot_id, chat_id)
+    candidate = get_service().store.discovered_chat(bot_id, chat_id)
     if candidate["ignored"] or not candidate["present"] or not candidate["bot_enabled"]:
-        raise DeliveryError("Chat is unavailable for approval")
+        raise TelegramAddonError("Chat is unavailable for approval")
     # Telegram getChat verifies target and identity again at approval time.
-    return await asyncio.to_thread(delivery_service().register_destination,
-                                   data["slug"], bot_id, chat_id, data["label"])
+    return await asyncio.to_thread(get_service().register_chat_alias,
+                                   data["alias"], bot_id, chat_id, data["label"])
 
 
-async def inbox_scopes(request):
-    return await asyncio.to_thread(delivery_service().store.inbox_admin)
+async def inboxes(request):
+    return await asyncio.to_thread(get_service().store.list_inboxes_for_admin)
 
 
-async def revoke_inbox(request):
+async def delete_inbox(request):
     data = await body(request)
     if set(data) != {"confirm"} or data["confirm"] is not True:
-        raise DeliveryError("Explicit revoke confirmation required; pending events will be discarded")
-    return await asyncio.to_thread(delivery_service().store.revoke_inbox,
-                                   request.path_params["scope_id"])
+        raise TelegramAddonError("Explicit inbox deletion confirmation required; pending items will be discarded")
+    return await asyncio.to_thread(get_service().store.delete_inbox,
+                                   request.path_params["inbox_id"])
 
 
-async def destinations(request):
-    return {"destinations": await asyncio.to_thread(delivery_service().store.destinations)}
+async def chat_aliases(request):
+    return {"chat_aliases": await asyncio.to_thread(get_service().store.chat_aliases)}
 
 
-async def add_destination(request):
+async def add_chat_alias(request):
     data = await body(request)
-    if set(data) != {"slug", "bot_id", "chat_id", "label"}:
-        raise DeliveryError("slug, bot_id, chat_id and label required")
-    return await asyncio.to_thread(delivery_service().register_destination,
-                                   data["slug"], data["bot_id"], data["chat_id"], data["label"])
+    if set(data) != {"alias", "bot_id", "chat_id", "label"}:
+        raise TelegramAddonError("alias, bot_id, chat_id and label required")
+    return await asyncio.to_thread(get_service().register_chat_alias,
+                                   data["alias"], data["bot_id"], data["chat_id"], data["label"])
 
 
-async def destination_impact(request):
-    return await asyncio.to_thread(delivery_service().store.destination_impact,
-                                   request.path_params["slug"])
+async def chat_alias_impact(request):
+    return await asyncio.to_thread(get_service().store.chat_alias_impact,
+                                   request.path_params["alias"])
 
 
-async def delete_destination(request):
+async def delete_chat_alias(request):
     data = await body(request)
     if set(data) != {"expected_binding_id", "confirm"} or data["confirm"] is not True:
-        raise DeliveryError("Explicit delete confirmation and binding version required")
-    return await asyncio.to_thread(delivery_service().delete_destination,
-                                   request.path_params["slug"], data["expected_binding_id"])
+        raise TelegramAddonError("Explicit delete confirmation and binding version required")
+    return await asyncio.to_thread(get_service().delete_chat_alias,
+                                   request.path_params["alias"], data["expected_binding_id"])
 
 
-async def rebind_destination(request):
+async def rebind_chat_alias(request):
     data = await body(request)
     if set(data) != {"expected_binding_id", "bot_id", "chat_id", "label", "confirm"} or data["confirm"] is not True:
-        raise DeliveryError("Explicit rebind confirmation and expected binding required")
+        raise TelegramAddonError("Explicit rebind confirmation and expected binding required")
     return await asyncio.to_thread(
-        delivery_service().rebind_destination,
-        request.path_params["slug"], data["expected_binding_id"],
+        get_service().rebind_chat_alias,
+        request.path_params["alias"], data["expected_binding_id"],
         data["bot_id"], data["chat_id"], data["label"])
 
 
-async def toggle_inbound(request):
+async def toggle_inbox(request):
     data = await body(request)
     if not {"expected_binding_id", "enabled"} <= set(data) or set(data) - {"expected_binding_id", "enabled", "confirm"}:
-        raise DeliveryError("expected_binding_id and enabled required")
-    return await asyncio.to_thread(delivery_service().store.set_inbound,
-        request.path_params["slug"], data["expected_binding_id"], data["enabled"],
+        raise TelegramAddonError("expected_binding_id and enabled required")
+    return await asyncio.to_thread(get_service().store.set_inbox_enabled,
+        request.path_params["alias"], data["expected_binding_id"], data["enabled"],
         data.get("confirm", False))
 
 
-async def toggle_destination(request):
+async def toggle_chat_alias(request):
     data = await body(request)
     if set(data) != {"enabled"}:
-        raise DeliveryError("enabled required")
-    return await asyncio.to_thread(delivery_service().store.set_destination,
-                                   request.path_params["slug"], data["enabled"])
+        raise TelegramAddonError("enabled required")
+    return await asyncio.to_thread(get_service().store.set_chat_alias_enabled,
+                                   request.path_params["alias"], data["enabled"])
 
 
 async def test_send(request):
     data = await body(request)
-    if not {"destination", "text", "confirm"} <= set(data) or set(data) - {"destination", "text", "confirm", "parse_mode"} or data["confirm"] is not True:
-        raise DeliveryError("Explicit test confirmation required")
-    return await asyncio.to_thread(delivery_service().send, data["destination"],
+    if not {"chat_alias", "text", "confirm"} <= set(data) or set(data) - {"chat_alias", "text", "confirm", "parse_mode"} or data["confirm"] is not True:
+        raise TelegramAddonError("Explicit test confirmation required")
+    return await asyncio.to_thread(get_service().send, data["chat_alias"],
                                    data["text"], None, data.get("parse_mode"))
 
 
-async def deliveries(request):
-    return {"deliveries": await asyncio.to_thread(delivery_service().store.recent, 50)}
+async def sends(request):
+    return {"sends": await asyncio.to_thread(get_service().store.recent, 50)}
 
 
 async def health(request):
@@ -370,17 +370,17 @@ management_routes = [
     Route("/internal/discovered", management(discovered)),
     Route("/internal/discovered/{bot_id}/{chat_id}", management(ignore_discovered), methods=["PUT"]),
     Route("/internal/discovered/{bot_id}/{chat_id}/approve", management(approve_discovered), methods=["POST"]),
-    Route("/internal/inbox/scopes", management(inbox_scopes)),
-    Route("/internal/inbox/scopes/{scope_id}/revoke", management(revoke_inbox), methods=["POST"]),
-    Route("/internal/destinations", management(destinations)),
-    Route("/internal/destinations", management(add_destination), methods=["POST"]),
-    Route("/internal/destinations/{slug}", management(toggle_destination), methods=["PUT"]),
-    Route("/internal/destinations/{slug}/impact", management(destination_impact)),
-    Route("/internal/destinations/{slug}/inbound", management(toggle_inbound), methods=["PUT"]),
-    Route("/internal/destinations/{slug}/delete", management(delete_destination), methods=["POST"]),
-    Route("/internal/destinations/{slug}/rebind", management(rebind_destination), methods=["POST"]),
+    Route("/internal/inboxes", management(inboxes)),
+    Route("/internal/inboxes/{inbox_id}/delete", management(delete_inbox), methods=["POST"]),
+    Route("/internal/chat_aliases", management(chat_aliases)),
+    Route("/internal/chat_aliases", management(add_chat_alias), methods=["POST"]),
+    Route("/internal/chat_aliases/{alias}", management(toggle_chat_alias), methods=["PUT"]),
+    Route("/internal/chat_aliases/{alias}/impact", management(chat_alias_impact)),
+    Route("/internal/chat_aliases/{alias}/inbox", management(toggle_inbox), methods=["PUT"]),
+    Route("/internal/chat_aliases/{alias}/delete", management(delete_chat_alias), methods=["POST"]),
+    Route("/internal/chat_aliases/{alias}/rebind", management(rebind_chat_alias), methods=["POST"]),
     Route("/internal/test-send", management(test_send), methods=["POST"]),
-    Route("/internal/deliveries", management(deliveries)),
+    Route("/internal/sends", management(sends)),
 ]
 
 async def ui_home(request):
@@ -408,9 +408,9 @@ mcp_app = mcp.http_app(path="/")
 
 @asynccontextmanager
 async def lifespan(app):
-    delivery_service()  # fail early if token encryption cannot be initialized
+    get_service()  # fail early if token encryption cannot be initialized
     async with mcp_app.lifespan(mcp_app):
-        task = asyncio.create_task(poll_discovery_loop()) if _discovery_enabled() else None
+        task = asyncio.create_task(receiver_loop()) if _receiver_enabled() else None
         try:
             yield
         finally:

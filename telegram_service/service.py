@@ -1,4 +1,4 @@
-"""Telegram delivery facade. Owns all routing, bot API and persistent results."""
+"""Telegram operations: register bots and chat aliases, send messages, accept choices."""
 from __future__ import annotations
 
 import logging
@@ -8,59 +8,59 @@ from threading import RLock
 from time import perf_counter
 
 from .bot_api import BotApi, BotApiError
-from .store import DeliveryError, Store, EVENT_TYPE
-from .formatting import format_parts, split_text, units, PART_UNITS
+from .store import TelegramAddonError, Store, ITEM_TYPE
+from .formatting import format_parts, split_text, utf16_units, PART_UNITS
 
 logger = logging.getLogger(__name__)
 timing_log = logging.getLogger("uvicorn.error.telegram.receiver")
 
-class TelegramDelivery:
+class TelegramService:
     def __init__(self, store: Store, api: BotApi | None = None):
         self.store = store
         self.api = api or BotApi()
-        # Serialize outbound attempts, rebind and callback validation within the Hub.
-        self._delivery_lock = RLock()
+        # Serialize outbound attempts, rebind and callback validation within the service.
+        self._send_lock = RLock()
 
     def register_bot(self, token: str, label: str) -> dict:
         if not isinstance(token, str) or not isinstance(label, str):
-            raise DeliveryError("Invalid bot credentials")
+            raise TelegramAddonError("Invalid bot credentials")
         result = self.api.call(token, "getMe")
         return self.store.add_bot(str(result["id"]), result.get("username", ""), label, token)
 
-    def register_destination(self, slug: str, bot_id: str, chat_id: str,
+    def register_chat_alias(self, alias: str, bot_id: str, chat_id: str,
                              label: str) -> dict:
         token = self.store.bot_token(bot_id)
         result = self.api.call(token, "getChat", {"chat_id": chat_id})
         actual = str(result["id"])
         if actual != chat_id:
-            raise DeliveryError("Telegram returned a different chat ID")
-        with self._delivery_lock:
-            return self.store.add_destination(slug, bot_id, actual, label, result["type"])
+            raise TelegramAddonError("Telegram returned a different chat ID")
+        with self._send_lock:
+            return self.store.add_chat_alias(alias, bot_id, actual, label, result["type"])
 
-    def delete_destination(self, slug: str, expected_binding_id: str) -> dict:
-        with self._delivery_lock:
-            return self.store.delete_destination(slug, expected_binding_id)
+    def delete_chat_alias(self, alias: str, expected_binding_id: str) -> dict:
+        with self._send_lock:
+            return self.store.delete_chat_alias(alias, expected_binding_id)
 
-    def rebind_destination(self, slug: str, expected_binding_id: str,
+    def rebind_chat_alias(self, alias: str, expected_binding_id: str,
                            bot_id: str, chat_id: str, label: str) -> dict:
         token = self.store.bot_token(bot_id)
         result = self.api.call(token, "getChat", {"chat_id": chat_id})
         if str(result["id"]) != chat_id:
-            raise DeliveryError("Telegram returned a different chat ID")
-        with self._delivery_lock:
-            return self.store.rebind_destination(
-                slug, expected_binding_id, bot_id, chat_id, result["type"], label)
+            raise TelegramAddonError("Telegram returned a different chat ID")
+        with self._send_lock:
+            return self.store.rebind_chat_alias(
+                alias, expected_binding_id, bot_id, chat_id, result["type"], label)
 
-    def send(self, destination: str, text: str, idempotency_key: str | None = None,
+    def send(self, chat_alias: str, text: str, idempotency_key: str | None = None,
              parse_mode: str | None = None) -> dict:
-        with self._delivery_lock:
-            return self._send_locked(destination, text, idempotency_key, parse_mode)
+        with self._send_lock:
+            return self._send_locked(chat_alias, text, idempotency_key, parse_mode)
 
-    def _send_locked(self, destination: str, text: str, idempotency_key: str | None = None,
+    def _send_locked(self, chat_alias: str, text: str, idempotency_key: str | None = None,
                      parse_mode: str | None = None) -> dict:
         parts = format_parts(text, parse_mode)
-        target, token = self.store.active_target(destination)
-        record, first = self.store.begin(destination, "send",
+        target, token = self.store.active_chat_alias(chat_alias)
+        record, first = self.store.begin_send(chat_alias, "send",
                                          {"text": text, **({"parse_mode": parse_mode} if parse_mode else {})}, idempotency_key,
                                          target["binding_id"])
         if not first:
@@ -76,23 +76,23 @@ class TelegramDelivery:
             status = "unknown" if exc.uncertain else "partial" if ids else "failed"
             if ids and exc.uncertain:
                 status = "partial"
-            return self.store.finish(record["delivery_id"], status, ids,
+            return self.store.finish_send(record["send_id"], status, ids,
                                      exc.code, exc.error_code, exc.description)
-        return self.store.finish(record["delivery_id"], "accepted", ids)
+        return self.store.finish_send(record["send_id"], "accepted", ids)
 
-    def send_interactive(self, destination: str, text: str, event_type: str,
-                         context: str, choices: list[dict],
-                         idempotency_key: str, policy: str = "once",
+    def send_choices(self, chat_alias: str, text: str, response_type: str,
+                         reference: str, choices: list[dict],
+                         idempotency_key: str,
                          expires_in_seconds: int = 3600, parse_mode: str | None = None,
                          row_layout: list[int] | None = None) -> dict:
         """Send one interactive message; only a confirmed delivery activates its choices."""
-        if (not isinstance(event_type, str) or not EVENT_TYPE.fullmatch(event_type)
-                or event_type == "text"):
-            raise DeliveryError("Invalid interactive event type; text is reserved")
-        if not isinstance(context, str) or not 1 <= len(context) <= 1024:
-            raise DeliveryError("Interactive context must be 1-1024 characters")
+        if (not isinstance(response_type, str) or not ITEM_TYPE.fullmatch(response_type)
+                or response_type == "text"):
+            raise TelegramAddonError("Invalid interactive event type; text is reserved")
+        if not isinstance(reference, str) or not 1 <= len(reference) <= 1024:
+            raise TelegramAddonError("Choice reference must be 1-1024 characters")
         if not isinstance(choices, list) or not 2 <= len(choices) <= 8:
-            raise DeliveryError("Provide 2-8 choices")
+            raise TelegramAddonError("Provide 2-8 choices")
         ids = set()
         for choice in choices:
             if (not isinstance(choice, dict) or not {"id", "label"} <= set(choice)
@@ -101,45 +101,44 @@ class TelegramDelivery:
                     or not isinstance(choice["id"], str)
                     or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", choice["id"])
                     or choice["id"] in ids or not isinstance(choice["label"], str)
-                    or not choice["label"].strip() or units(choice["label"]) > 64):
-                raise DeliveryError("Invalid or duplicate interactive choice")
+                    or not choice["label"].strip() or utf16_units(choice["label"]) > 64):
+                raise TelegramAddonError("Invalid or duplicate interactive choice")
             ids.add(choice["id"])
         if row_layout is None:
             row_layout = [1] * len(choices)
         elif (not isinstance(row_layout, list) or not 1 <= len(row_layout) <= len(choices)
                 or any(type(n) is not int or not 1 <= n <= len(choices) for n in row_layout)
                 or sum(row_layout) != len(choices)):
-            raise DeliveryError("row_layout must contain positive row sizes summing to the number of choices")
-        if policy not in ("once", "per_sender"):
-            raise DeliveryError("Invalid response policy")
+            raise TelegramAddonError("row_layout must contain positive row sizes summing to the number of choices")
         if type(expires_in_seconds) is not int or not 1 <= expires_in_seconds <= 604800:
-            raise DeliveryError("Interactive expiry must be 1-604800 seconds")
+            raise TelegramAddonError("Choice expiry must be 1-604800 seconds")
         if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 180:
-            raise DeliveryError("Interactive idempotency key required")
+            raise TelegramAddonError("Choice message idempotency key required")
         parts = format_parts(text, parse_mode)
         if len(parts) != 1:
-            raise DeliveryError("Interactive text must fit in one Telegram message")
-        config = {"event_type": event_type, "context": context, "choices": choices,
-                  "policy": policy,
-                  "expires_in_seconds": expires_in_seconds}
-        # Omitted and explicit legacy layout have the original fingerprint.
+            raise TelegramAddonError("Choice message text must fit in one Telegram message")
+        # The current API is deliberately single-answer. Preserve the legacy
+        # fingerprint encoding so old sends (including per_sender) never resend.
+        fingerprint_payload = {"event_type": response_type, "context": reference,
+                               "choices": choices, "policy": "once",
+                               "expires_in_seconds": expires_in_seconds}
         if row_layout != [1] * len(choices):
-            config["row_layout"] = row_layout
+            fingerprint_payload["row_layout"] = row_layout
         private_choices = [{**choice, "token": secrets.token_urlsafe(16)} for choice in choices]
-        with self._delivery_lock:
-            target, token = self.store.active_target(destination)
+        with self._send_lock:
+            target, token = self.store.active_chat_alias(chat_alias)
             if target["chat_type"] != "private":
-                raise DeliveryError("Interactive destination must be an inbound-enabled private chat")
-            # Keep the T2 request fingerprint compatible with existing private
-            # sends. The store checks and snapshots the actual grant atomically.
-            config["sender_ids"] = [target["chat_id"]]
-            record, first = self.store.begin(
-                destination, "interactive", {"text": text, "parse_mode": parse_mode, **config},
-                idempotency_key, target["binding_id"], {**config, "choices": private_choices})
+                raise TelegramAddonError("Choice messages require an enabled private chat inbox")
+            fingerprint_payload["sender_ids"] = [target["chat_id"]]
+            record, first = self.store.begin_send(
+                chat_alias, "choices", {"text": text, "parse_mode": parse_mode, **fingerprint_payload},
+                idempotency_key, target["binding_id"],
+                {"item_type": response_type, "reference": reference, "choices": private_choices,
+                 "expires_in_seconds": expires_in_seconds})
             if not first:
                 return record
-            request_id = record["delivery_id"]
-            buttons = [{"text": c["label"], "callback_data": f"i:{request_id}:{c['token']}",
+            choice_message_id = record["send_id"]
+            buttons = [{"text": c["label"], "callback_data": f"i:{choice_message_id}:{c['token']}",
                         **({"style": c["style"]} if "style" in c else {})}
                        for c in private_choices]
             keyboard = []
@@ -157,15 +156,15 @@ class TelegramDelivery:
                         or str(response["chat"].get("id")) != target["chat_id"]):
                     raise BotApiError("telegram_invalid_response", uncertain=True)
             except BotApiError as exc:
-                return self.store.finish(request_id, "unknown" if exc.uncertain else "failed",
+                return self.store.finish_send(choice_message_id, "unknown" if exc.uncertain else "failed",
                                          [], exc.code, exc.error_code, exc.description)
-            return self.store.finish(request_id, "accepted", [str(response["message_id"])])
+            return self.store.finish_send(choice_message_id, "accepted", [str(response["message_id"])])
 
     def record_callback_update(self, bot_id: str, update_id: int, callback: dict) -> tuple[str, dict | None]:
         # A click can arrive before sendMessage's response is persisted. Wait
         # for the in-process delivery attempt to settle, then validate in SQLite.
         started = perf_counter()
-        with self._delivery_lock:
+        with self._send_lock:
             acquired = perf_counter()
             try:
                 return self.store.record_callback_update(bot_id, update_id, callback)
@@ -173,7 +172,7 @@ class TelegramDelivery:
                 timing_log.info("Telegram callback persistence lock_wait_ms=%.1f durable_ms=%.1f",
                                 (acquired - started) * 1000, (perf_counter() - acquired) * 1000)
 
-    def complete_interactive_message(self, token: str, receipt: dict, message: dict) -> None:
+    def show_answer(self, token: str, receipt: dict, message: dict) -> None:
         """Best-effort UX only, called after commit and Telegram callback ACK.
 
         Telegram supplies the original rendered text and UTF-16 entities.
@@ -189,7 +188,7 @@ class TelegramDelivery:
             suffix = f"\n\nResponse: {receipt['label']}\n{stamp}"
             if (isinstance(original, str) and original.strip()
                     and isinstance(entities, list)
-                    and units(original + suffix) <= PART_UNITS):
+                    and utf16_units(original + suffix) <= PART_UNITS):
                 payload = {**target, "text": original + suffix, "entities": entities}
                 if isinstance(message.get("link_preview_options"), dict):
                     payload["link_preview_options"] = message["link_preview_options"]
