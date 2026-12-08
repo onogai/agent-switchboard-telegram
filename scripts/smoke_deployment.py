@@ -135,9 +135,21 @@ def main():
                 deploy(name,state,network,fail=True)
                 assert not path.exists()
                 backup.rename(path)
+            # A different valid key must fail startup, not silently invalidate
+            # credentials. The failed deployment must retain the database.
+            key = state / "secrets/encryptionkey"
+            wrong_key = base64.urlsafe_b64encode(os.urandom(32)) + b"\n"
+            key.write_bytes(wrong_key)
+            deploy(name,state,network,fail=True)
+            failed, = containers(name,state)
+            logs = subprocess.check_output(["docker","logs",failed],stderr=subprocess.STDOUT,text=True)
+            assert "Stored Telegram bot credential cannot be decrypted" in logs
+            assert key.read_bytes()==wrong_key
+            run("docker","stop",failed)
+            key.write_bytes(keys["encryptionkey"])
             deploy(name,state,network)
             check(name,state,network,retained=True)
-            print("PASS missing retained credentials/database rejected; corrected retry",flush=True)
+            print("PASS missing retained credentials/database and mismatched valid key rejected; corrected retry",flush=True)
 
             # Existing Fernet format, with no bot, to verify open gate survives
             # redeploy safely and standalone uses independent state.
@@ -155,6 +167,15 @@ def main():
             assert (standalone / "secrets/admintoken").read_bytes()!=keys["admintoken"]
             assert not (state / "database/receiver.enabled").exists()
             print("PASS standalone isolation, legacy Fernet key and retained open gate with no bots",flush=True)
+            # Seed a real encrypted token using the legacy format; keep the
+            # receiver closed throughout the synthetic bot's lifetime.
+            gate.unlink()
+            check(local,standalone,local_network,standalone=True,retained=True,seed=True)
+            run("docker","stop",*containers(local,standalone))
+            deploy(local,standalone,local_network,standalone=True)
+            check(local,standalone,local_network,standalone=True,retained=True)
+            assert key.read_bytes()==legacy and not gate.exists()
+            print("PASS legacy Fernet key decrypts retained bot and inbox after redeploy",flush=True)
         finally:
             for n,s in ((name,state),(local,standalone)):
                 ids=containers(n,s)

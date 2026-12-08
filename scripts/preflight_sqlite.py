@@ -15,7 +15,7 @@ import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet
 
 # Invoking "python3 scripts/preflight_sqlite.py" puts scripts/ rather than the
 # repository root on sys.path. Resolve the local package from this file, not
@@ -23,7 +23,7 @@ from cryptography.fernet import Fernet, InvalidToken
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from telegram_service.store import Store
+from telegram_service.store import Store, validate_bot_credentials
 from telegram_service.schema import TABLE_RENAMES, COLUMN_RENAMES
 
 # Existing columns are retained byte-for-byte except these explicit migrations:
@@ -105,11 +105,7 @@ def audit(source: Path, encryption_key: str) -> dict[str, int]:
                                  if col not in EXCLUDED_LEGACY_COLUMNS.get(table, set())]
                 checksums[table] = fingerprint(baseline, table, legacy_fields)
             # Validate *all* saved bot tokens, including disabled bots; no network.
-            for (encrypted,) in baseline.execute("SELECT encrypted_token FROM bots"):
-                try:
-                    cipher.decrypt(encrypted.encode("ascii"))
-                except (InvalidToken, ValueError, AttributeError):
-                    raise RuntimeError("Stored Telegram bot credential cannot be decrypted") from None
+            validate_bot_credentials(baseline, cipher)
 
         # Store.initialize applies the current migrations to COPY only.
         Store(copy, encryption_key)

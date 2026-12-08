@@ -57,6 +57,10 @@ Use disposable staging data for tests.
 The [semantic migration](docs/change-requests/telegram-vocabulary.md) changes
 public contracts and persistent schema. Do not deploy until the database copy
 preflight, gate rename, consumer migration and Core registry refresh are planned.
-Run `bash scripts/test.sh` on an isolated non-root Docker host for unit tests and native deployment smoke. No production credentials are needed.
+Run `bash scripts/test.sh` on an isolated non-root Docker host for unit tests and native deployment smoke. No production credentials are needed. Startup validates all retained encrypted bot
+credentials against the supplied key, including disabled bots. CI also tests a
+separate temporary image using `tests/mock_send_entrypoint.py` to exercise real
+Bot API HTTP sends and persistent idempotency via Core; the production image
+and configuration do not enable that entry point.
 
 See [Inbox webhooks](docs/inbox-webhooks.md) for availability notifications.
