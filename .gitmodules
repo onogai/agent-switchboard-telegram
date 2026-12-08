@@ -1,0 +1,3 @@
+[submodule "switchboard_shared"]
+	path = switchboard_shared
+	url = https://github.com/onogai/agent-switchboard-shared.git

@@ -33,15 +33,30 @@ Core prefixes upstream names as configured; the production list tool is
 
 ## Deployment
 
-Install and update using the Switchboard schema-v2 installer. The managed
-Compose uses private MCP (port 8781), a private token-protected `/internal/*`
-management API, mounted secrets, and persistent SQLite. The receiver gate is
-`state/database/receiver.enabled`. Never run two receivers for the same bot.
-Use a disposable staging database for tests.
+Integrated installation from the Switchboard checkout:
+`./switchboard addon install https://github.com/onogai/agent-switchboard-telegram.git`.
+Standalone: clone using `git clone --recurse-submodules https://github.com/onogai/agent-switchboard-telegram.git`
+and run `./install_standalone.sh` as a non-root Docker operator. After updates
+initialize the pinned dependency with `git submodule update --init --recursive`.
+
+Both entry points use the same deployment code. The add-on owns the persistent
+SQLite database and encryption/admin credentials; Switchboard registers the
+anonymous private MCP and bearer-protected UI. Integrated deployment publishes
+no host ports. Standalone exposes port 8781 only on loopback and defaults to
+`$HOME/.local/share/switchboard-addons/telegramhub`; its UI requires the admin bearer.
+
+Integrated state is `<deployment-root>/addons/<instance>/state`.
+Retain `database/telegram.sqlite3`, `secrets/encryptionkey`,
+`secrets/admintoken` and the existing `database/receiver.enabled` gate (0600).
+Fresh installations leave the gate absent. Explicitly create it with
+`(umask 077; touch <state>/database/receiver.enabled)` only when ready to
+activate the receiver and notifier. Never run two receivers for the same bot.
+Production migration and preservation of old state are separate from installation.
+Use disposable staging data for tests.
 
 The [semantic migration](docs/change-requests/telegram-vocabulary.md) changes
 public contracts and persistent schema. Do not deploy until the database copy
 preflight, gate rename, consumer migration and Core registry refresh are planned.
-Run `bash scripts/test.sh` for isolated tests. No production credentials are needed.
+Run `bash scripts/test.sh` on an isolated non-root Docker host for unit tests and native deployment smoke. No production credentials are needed.
 
 See [Inbox webhooks](docs/inbox-webhooks.md) for availability notifications.
