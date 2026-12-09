@@ -4,6 +4,7 @@ WORKDIR /app
 COPY telegram_service/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY telegram_service /app/telegram_service
+RUN chmod -R a+rX /app
 USER 10001:10001
 EXPOSE 8781
 CMD ["python", "-m", "uvicorn", "telegram_service.app:app", "--host", "0.0.0.0", "--port", "8781"]

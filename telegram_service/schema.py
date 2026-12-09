@@ -134,9 +134,12 @@ def table_names(db):
 
 
 def initialize_schema(store):
+    from .store import validate_bot_credentials
     with closing(store.connect()) as db, db:
-        db.execute("PRAGMA journal_mode=WAL")
         tables = table_names(db)
+        if "bots" in tables:
+            validate_bot_credentials(db, store.cipher)
+        db.execute("PRAGMA journal_mode=WAL")
         if "chat_aliases" in tables:
             if not REQUIRED_TABLES <= tables or set(TABLE_RENAMES) & tables:
                 raise RuntimeError("Incomplete or mixed Telegram schema")

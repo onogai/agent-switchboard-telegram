@@ -37,6 +37,15 @@ def send_request_hash(operation: str, chat_alias: str, payload: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def validate_bot_credentials(db, cipher):
+    """Fail closed on mismatched keys, including credentials of disabled bots."""
+    for (encrypted,) in db.execute("SELECT encrypted_token FROM bots"):
+        try:
+            cipher.decrypt(encrypted.encode("ascii"))
+        except (InvalidToken, ValueError, AttributeError):
+            raise RuntimeError("Stored Telegram bot credential cannot be decrypted") from None
+
+
 class Store:
     def __init__(self, path: Path, encryption_key: str):
         self.path = Path(path)

@@ -1,4 +1,4 @@
-# Managed schema-v2 add-on. Receiver is gated by /data/receiver.enabled:
+# Native add-on. Receiver is gated by /data/receiver.enabled:
 # never create this file while the old Telegram receiver is running.
 services:
   telegramhub:
@@ -6,6 +6,8 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    labels:
+      com.switchboard.addon.state: "${SWITCHBOARD_ADDON_STATE_DIR:?}"
     user: "${HOST_UID:?}:${HOST_GID:?}"
     environment:
       TELEGRAM_DB_PATH: /data/telegram.sqlite3
@@ -14,19 +16,25 @@ services:
       TELEGRAM_RECEIVER_GATE_FILE: /data/receiver.enabled
     volumes:
       - type: bind
-        source: "${SWITCHBOARD_ADDON_STATE:?}/database"
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/database"
         target: /data
+        bind:
+          create_host_path: false
       - type: bind
-        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/encryptionkey"
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/secrets/encryptionkey"
         target: /run/addon-secrets/encryptionkey
         read_only: true
+        bind:
+          create_host_path: false
       - type: bind
-        source: "${SWITCHBOARD_ADDON_STATE:?}/secrets/admintoken"
+        source: "${SWITCHBOARD_ADDON_STATE_DIR:?}/secrets/admintoken"
         target: /run/addon-secrets/admintoken
         read_only: true
+        bind:
+          create_host_path: false
     networks:
       addons:
-        aliases: ["addon-${SWITCHBOARD_ADDON_INSTANCE}"]
+        aliases: ["${SWITCHBOARD_ADDON_INSTANCE_NAME:?}"]
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,noexec,size=16m
@@ -41,4 +49,4 @@ services:
 networks:
   addons:
     external: true
-    name: "${SWITCHBOARD_ADDONS_NETWORK:?}"
+    name: "${SWITCHBOARD_NETWORK:?}"

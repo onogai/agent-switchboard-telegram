@@ -9,5 +9,5 @@ docker run --rm --network none --entrypoint python \
   switchboard-telegram-test:local \
   -m unittest discover -s /app/tests -p 'test_*.py' -v
 
-# Validate managed Compose structurally with disposable placeholders only.
-python3 scripts/test_managed_compose.py
+# Test both actual installers against a disposable Docker daemon.
+SWITCHBOARD_TEST_DEPLOYMENT_DOCKER=1 python3 scripts/smoke_deployment.py

@@ -43,8 +43,8 @@ send settlement against callback validation and rebind. It is not a queue.
 
 ## Managed update
 
-Keep SQLite, existing Fernet key and admin token. Preserve the receiver gate
-state when changing its filename. Do not run simultaneous receivers.
+Keep SQLite, existing Fernet key or managed encryption seed, and admin token.
+Native installers retain the existing receiver gate; fresh installation leaves it absent. Do not run simultaneous receivers.
 See [migration and rollout](docs/change-requests/telegram-vocabulary.md).
 
 The read-only preflight `python3 scripts/preflight_sqlite.py --db /path/to/telegram.sqlite3`
