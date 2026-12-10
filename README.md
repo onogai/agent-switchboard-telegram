@@ -10,8 +10,9 @@ MCP plus a private management API. Core owns MCP tool permissions.
 - A chat alias is a stable name for a particular bot/chat pair. Rebinding creates
   a new binding ID, so previous sends, idempotency keys and buttons cannot follow
   the alias to a different chat.
-- An inbox is optional for private chat aliases. It stores pending text or
-  choice answers until the client acknowledges their item IDs.
+- An inbox is optional for private chats and groups. Private inboxes store text
+  and choice answers; group inboxes store only choice answers.
+  Items remain pending until acknowledged.
 - A choice message offers 2–8 options and accepts at most one answer before expiry.
 
 ## MCP tools

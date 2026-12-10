@@ -1,11 +1,12 @@
 # Chat inboxes
 
-Enable Inbox on a private chat alias in the private Manager panel. An inbox
+Enable Inbox on a private chat or group/supergroup alias in the private Manager panel. An inbox
 has a stable ID for its lifetime, and belongs to the current binding. Turning
 Inbox off deletes its pending items after explicit confirmation; enabling it
 again creates a new inbox ID. Rebinding or deleting an alias deletes its inbox
 and invalidates old choice messages. Disabling a bot or alias suspends capture
-and read/ACK without deleting the inbox. Groups and channels are send-only.
+and read/ACK without deleting the inbox. Groups capture only button answers;
+any human participant may provide the single accepted answer. Channels remain send-only.
 Core permissions grant tool access across enabled inboxes; filters partition
 work, not caller authority.
 

@@ -130,7 +130,7 @@ async def telegram_send_choices(chat_alias: str, text: str, response_type: str,
                                     expires_in_seconds: int = 3600,
                                     parse_mode: str | None = None,
                                     row_layout: list[int] | None = None) -> dict:
-    """Send a message with choices to a private chat alias with an enabled inbox. Accepts one answer; no business action."""
+    """Send choices to an inbox-enabled private chat or group. Accepts the first human answer from that chat; no business action."""
     try:
         send_result = await asyncio.to_thread(get_service().send_choices,
             chat_alias, text, response_type, reference, choices, idempotency_key,

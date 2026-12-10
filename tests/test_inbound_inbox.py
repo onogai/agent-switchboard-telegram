@@ -326,16 +326,23 @@ class InboxTests(unittest.TestCase):
         self.store.set_chat_alias_enabled(chat_alias, True)
         self.assertEqual([event], self.items(chat_alias))
 
-    def test_groups_and_channels_remain_outbound_only(self):
-        for kind, chat in (("group", "-10"), ("supergroup", "-20"), ("channel", "-30")):
+    def test_group_inboxes_are_opt_in_and_choice_only(self):
+        for kind, chat in (("group", "-10"), ("supergroup", "-20")):
             route = self.store.add_chat_alias(kind, "101", chat, kind, kind)
             self.assertFalse(route["inbox_enabled"])
             with self.assertRaises(TelegramAddonError):
-                self.store.set_inbox_enabled(kind, route["binding_id"], True)
-            with self.assertRaises(TelegramAddonError):
                 self.store.read_inbox(kind)
-            with self.assertRaises(TelegramAddonError):
-                self.store.ack_inbox(kind, ["a"*32])
+            self.assertTrue(self.store.set_inbox_enabled(kind, route["binding_id"], True)["inbox_enabled"])
+            self.store.record_update("101", abs(int(chat)), None, {
+                "chat_id": chat, "chat_type": kind, "sender_id": "123",
+                "message_id": 1, "message_date": int(time.time()), "text": "group text"})
+            self.assertEqual([], self.store.read_inbox(kind)["items"])
+            self.assertFalse(self.store.set_inbox_enabled(kind, route["binding_id"], False, True)["inbox_enabled"])
+        route = self.store.add_chat_alias("channel", "101", "-30", "Channel", "channel")
+        with self.assertRaises(TelegramAddonError):
+            self.store.set_inbox_enabled("channel", route["binding_id"], True)
+        with self.assertRaises(TelegramAddonError):
+            self.store.read_inbox("channel")
 
     def test_global_access_excludes_suspended_detached_and_revoked(self):
         first = self.grant()

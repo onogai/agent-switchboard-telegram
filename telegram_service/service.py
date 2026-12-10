@@ -127,8 +127,7 @@ class TelegramService:
         private_choices = [{**choice, "token": secrets.token_urlsafe(16)} for choice in choices]
         with self._send_lock:
             alias_record, token = self.store.active_chat_alias(chat_alias)
-            if alias_record["chat_type"] != "private":
-                raise TelegramAddonError("Choice messages require an enabled private chat inbox")
+            # Preserve private fingerprints; groups use the same chat-wide scope.
             fingerprint_payload["sender_ids"] = [alias_record["chat_id"]]
             record, first = self.store.begin_send(
                 chat_alias, "choices", {"text": text, "parse_mode": parse_mode, **fingerprint_payload},
