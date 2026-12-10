@@ -146,7 +146,7 @@ class Store:
                 FROM chat_aliases d JOIN bots b ON b.id=d.bot_id
                 LEFT JOIN inboxes s ON s.binding_id=d.binding_id
                     AND s.bot_id=d.bot_id AND s.chat_id=d.chat_id
-                    AND s.sender_id=d.chat_id AND d.chat_type='private'
+                    AND s.sender_id=d.chat_id AND d.chat_type IN ('private','group','supergroup')
                 WHERE d.alias=?""", (alias,)).fetchone()
         if row is None:
             raise TelegramAddonError("Unknown chat alias")
@@ -435,8 +435,12 @@ class Store:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             alias_record = self._expect_binding(db, chat_alias, expected_binding_id)
-            if alias_record["chat_type"] != "private" or not re.fullmatch(r"[1-9][0-9]{0,19}", alias_record["chat_id"]):
-                raise TelegramAddonError("Inbox is available only for private chats")
+            chat_type = alias_record["chat_type"]
+            id_pattern = r"[1-9][0-9]{0,19}" if chat_type == "private" else r"-[1-9][0-9]{0,19}"
+            if chat_type not in ("private", "group", "supergroup") or not re.fullmatch(id_pattern, alias_record["chat_id"]):
+                raise TelegramAddonError("Inbox is available only for private chats and groups")
+            # Keep the legacy sender_id column as the chat-wide scope key;
+            # actual human callback senders are recorded on inbox items.
             if enabled:
                 bot = db.execute("SELECT enabled FROM bots WHERE id=?", (alias_record["bot_id"],)).fetchone()
                 if not alias_record["enabled"] or not bot or not bot["enabled"]:
@@ -486,7 +490,7 @@ class Store:
         JOIN inboxes s ON s.binding_id=d.binding_id
             AND s.bot_id=d.bot_id AND s.chat_id=d.chat_id AND s.sender_id=d.chat_id
         JOIN bots b ON b.id=d.bot_id
-        WHERE d.chat_type='private' AND d.enabled=1 AND b.enabled=1
+        WHERE d.chat_type IN ('private','group','supergroup') AND d.enabled=1 AND b.enabled=1
             AND (? IS NULL OR d.alias=?)"""
 
     @classmethod
@@ -537,14 +541,15 @@ class Store:
     def _store_choice_response(db, bot_id, update_id, callback, stamp):
         # Callback data only selects an existing choice message and choice. Authorization
         # comes from the accepted send, binding and current inbox ID.
-        if (not callback.get("choice_message_id") or callback["chat_type"] != "private"
-                or callback["sender_id"] != callback["chat_id"]):
+        if (not callback.get("choice_message_id")
+                or callback["chat_type"] not in ("private", "group", "supergroup")
+                or (callback["chat_type"] == "private" and callback["sender_id"] != callback["chat_id"])):
             return "ignored", None
         choice_message = db.execute("""SELECT r.*,l.binding_id,l.bot_id,l.chat_id,l.message_ids,
                 d.chat_type FROM choice_messages r
             JOIN sends l ON l.id=r.id
             JOIN chat_aliases d ON d.binding_id=l.binding_id AND d.bot_id=l.bot_id
-                AND d.chat_id=l.chat_id AND d.enabled=1 AND d.chat_type='private'
+                AND d.chat_id=l.chat_id AND d.enabled=1 AND d.chat_type IN ('private','group','supergroup')
             JOIN bots b ON b.id=l.bot_id AND b.enabled=1
             WHERE r.id=? AND l.status='accepted' AND l.bot_id=? AND l.chat_id=?
                 AND r.expires_at>?""",
@@ -554,7 +559,7 @@ class Store:
             return "ignored", None
         inbox = db.execute("""SELECT id FROM inboxes
             WHERE bot_id=? AND chat_id=? AND sender_id=? AND binding_id=?""",
-            (bot_id, callback["chat_id"], callback["sender_id"], choice_message["binding_id"])).fetchone()
+            (bot_id, callback["chat_id"], callback["chat_id"], choice_message["binding_id"])).fetchone()
         if not inbox or choice_message["inbox_id"] != inbox["id"]:
             return "ignored", None
         choices = json.loads(choice_message["choices"])

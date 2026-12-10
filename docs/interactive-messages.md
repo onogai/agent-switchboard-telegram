@@ -3,7 +3,8 @@
 `telegram_send_choices(chat_alias, text, response_type, reference, choices,
 idempotency_key, expires_in_seconds=3600, parse_mode=None, row_layout=None)`
 sends one message with a finite set of possible answers, not a workflow or
-dialog system. It requires an enabled inbox on a private chat alias.
+dialog system. It requires an enabled inbox on a private chat, group or supergroup alias.
+Enable a group inbox only if its participants are trusted to answer.
 
 Example:
 ```json
@@ -22,8 +23,9 @@ Example:
   lowercase letter first, then lowercase letters, digits, underscore, dot or
   hyphen); text is reserved. Reference is a caller-defined opaque string
   (1–1024 chars). Neither is executable.
-- Exactly one answer from the private chat's user, before expiry (1–604800
-  seconds from creation). No configurable response policy.
+- At most one answer before expiry (1–604800 seconds from creation): the
+  private chat's user, or the first human participant in an enabled group.
+  No configurable response policy. Group text is not captured.
 - Required idempotency key (1–180 chars) is scoped to the current binding.
   Retrying the identical request returns its recorded send; a different request
   with the same key fails. Expiry or disabling/re-enabling the inbox does not
@@ -31,7 +33,8 @@ Example:
 
 Only a confirmed Telegram send can accept an answer. The send and choice
 configuration commit together before the Telegram request. The receiver checks
-the actual bot, chat, user, message, binding, inbox ID, choice token and expiry.
+the actual bot, chat, human sender, message, binding, inbox ID, choice token
+and expiry. In a private chat the sender must also match the chat ID.
 It stores the answer in the inbox and an answered-message marker in the same
 transaction as the update offset. The marker prevents a second answer even
 after the inbox item is ACKed. Expired choice metadata and markers can be

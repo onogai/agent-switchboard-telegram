@@ -261,6 +261,39 @@ class InteractiveTests(unittest.TestCase):
         self.assertEqual(1, sum(receipt is not None for _, receipt in outcomes))
         self.assertEqual(1, len(self.read()) + len(self.read(self.other)))
 
+    def test_group_choice_accepts_first_member_only(self):
+        for kind, chat in (("group", "-101"), ("supergroup", "-102")):
+            with self.subTest(kind=kind):
+                alias = "choice-" + kind
+                route = self.store.add_chat_alias(alias, "101", chat, kind, kind)
+                self.store.set_inbox_enabled(alias, route["binding_id"], True)
+                result = self.send(alias, chat_alias=alias)
+                self.assertEqual("accepted", result["status"])
+                self.assertEqual(result, self.send(alias, chat_alias=alias))
+                mid = len(self.api.messages)
+                base = mid * 10
+                cb = self.callback(base, message_id=mid, sender=456)
+                message = dict(cb["callback_query"]["message"], chat={"id": int(chat), "type": kind})
+                wrong = dict(message, chat={"id": -999, "type": kind})
+                self.poll(self.callback(base, message_id=mid, sender=456, message=wrong),
+                          self.callback(base+1, message_id=mid, sender=456, message=message),
+                          self.callback(base+2, message_id=mid, sender=789, choice=1, message=message))
+                items = self.read(alias)
+                self.assertEqual(1, len(items))
+                self.assertEqual(("456", "yes", chat, kind),
+                                 tuple(items[0][k] for k in ("sender_id", "choice_id", "chat_id", "chat_type")))
+                self.store.ack_inbox(alias, [items[0]["id"]])
+                self.poll(self.callback(base+3, message_id=mid, sender=789, choice=1, message=message))
+                self.assertEqual([], self.read(alias))
+                self.send(alias+"-old", chat_alias=alias)
+                old_mid = len(self.api.messages)
+                old = self.callback(base+4, message_id=old_mid, sender=456)
+                old_message = dict(old["callback_query"]["message"], chat={"id": int(chat), "type": kind})
+                self.store.set_inbox_enabled(alias, route["binding_id"], False, True)
+                self.store.set_inbox_enabled(alias, route["binding_id"], True)
+                self.poll(self.callback(base+4, message_id=old_mid, sender=456, message=old_message))
+                self.assertEqual([], self.read(alias))
+
     def test_validation_and_no_implicit_grant(self):
         for args in ({"chat_alias": "group"}, {"chat_alias": "missing"}, {"response_type": "text"}, {"reference": ""},
                      {"choices": [{"id": "a", "label": "A"}]},
