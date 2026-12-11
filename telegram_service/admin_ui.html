@@ -126,7 +126,9 @@ for (const element of document.querySelectorAll('[data-i18n-placeholder]')) {
   element.placeholder = tx(element.getAttribute('data-i18n-placeholder'));
 }
 function localizeButtons() {
+  // Text-only legacy actions need translation; icon actions already have localized labels.
   for (const button of document.querySelectorAll('.item button')) {
+    if (button.childElementCount) continue;
     button.textContent = tx(button.textContent.trim());
   }
 }
@@ -193,7 +195,7 @@ function renderAliases(){
     const members=state.aliases.filter(r=>types?types.includes(r.chat_type):!['private','group','supergroup','channel'].includes(r.chat_type)).sort((a,b)=>a.label.localeCompare(b.label,locale)||a.alias.localeCompare(b.alias));
     return members.length?'<tbody><tr class="section-row"><th scope="rowgroup" colspan="6">'+esc(tx(label))+' · '+members.length+'</th></tr>'+members.map(aliasRow).join('')+'</tbody>':'';
   }).join('');
-  $('aliases').innerHTML=rows?'<table class="alias-table"><colgroup><col style="width:28%"><col style="width:18%"><col style="width:17%"><col style="width:19%"><col style="width:8%"><col style="width:10%"></colgroup><thead><tr>'+['Chat alias','Bot','Status','Inbox','Pending','Actions'].map((l,i)=>'<th scope="col" class="'+(i===4?'number':i===5?'actions-cell':'')+'">'+esc(tx(l))+'</th>').join('')+'</tr></thead>'+rows+'</table>':empty('No chat aliases configured');
+  $('aliases').innerHTML=rows?'<table class="alias-table"><colgroup><col style="width:26%"><col style="width:18%"><col style="width:17%"><col style="width:19%"><col style="width:8%"><col style="width:12%"></colgroup><thead><tr>'+['Chat alias','Bot','Status','Inbox','Pending','Actions'].map((l,i)=>'<th scope="col" class="'+(i===4?'number':i===5?'actions-cell':'')+'">'+esc(tx(l))+'</th>').join('')+'</tr></thead>'+rows+'</table>':empty('No chat aliases configured');
   $('alias-count').textContent=tx('Enabled aliases')+': '+state.aliases.filter(isActive).length+' / '+state.aliases.length;
 }
 let settingsAlias=null,discoveryInitialized=false;
