@@ -62,7 +62,7 @@ h1{letter-spacing:normal;line-height:1.35} h2{font-size:16px;letter-spacing:norm
 @media(max-width:600px){
  main{padding:12px}header{gap:6px 10px}.tabs{order:3;flex:1 1 100%;overflow-x:auto}.header-actions{margin-left:auto}
  .tabs button{min-height:40px}.icon-action,.text-action{min-height:40px}.icon-action{min-width:40px}
- .alias-table th,.alias-table td{padding:7px 9px}.alias-table{min-width:740px}
+ .alias-table th,.alias-table td{padding:7px 9px}.alias-table{min-width:940px}
  .header-actions .status{font-size:11px}.settings-fields{gap:6px 8px}
 }
 </style>
@@ -87,7 +87,7 @@ h1{letter-spacing:normal;line-height:1.35} h2{font-size:16px;letter-spacing:norm
       <div><label for="alias-bot" data-i18n>Bot</label><select id="alias-bot" name="bot_id" required></select></div>
       <div><label for="alias-chat" data-i18n>Chat ID</label><input id="alias-chat" name="chat_id" placeholder="-100…" required></div>
       </div><div class="dialog-actions"><button type="button" id="alias-cancel" data-i18n>Cancel</button><button class="primary" type="submit" data-i18n>Add chat alias</button></div></form></div><p id="alias-error" class="bad" role="alert"></p></dialog>
-<dialog id="alias-settings"><h2 id="settings-title"></h2><div id="settings-body"></div><div class="dialog-actions"><button type="button" id="settings-close" data-i18n>Close</button></div></dialog>
+<dialog id="alias-settings"><h2 id="settings-title"></h2><div id="settings-body"></div><p id="settings-error" class="bad" role="alert"></p><div class="dialog-actions"><button type="button" id="settings-close" data-i18n>Close</button></div></dialog>
 <section id="panel-bots" class="panel"><div class="card"><div class="card-head"><h2 data-i18n>Configured bots</h2><button id="add-bot" class="primary" data-i18n>Add bot</button></div><div id="bots"></div></div></section>
 <dialog id="bot-dialog"><h2 data-i18n>Add bot</h2><div class="card-body"><form id="bot-form" class="form-grid"><div><label for="bot-label" data-i18n>Label</label><input id="bot-label" name="label" required placeholder="Main bot" data-i18n-placeholder="Main bot"></div>
     <div><label for="bot-token" data-i18n>Bot token</label><input id="bot-token" name="token" type="password" autocomplete="off" required placeholder="From BotFather" data-i18n-placeholder="From BotFather"></div>
@@ -206,7 +206,7 @@ function renderSettings(r){
 function render() {
   $('connection').textContent = tx('Manager connected');
   renderAliases();
-  const discoveredCount=state.chats.filter(c=>!c.ignored&&c.present).length;
+  const discoveredCount=state.chats.filter(c=>!c.ignored&&c.present&&c.bot_enabled).length;
   $('discovered-summary').textContent=tx('New chats')+': '+discoveredCount+' · '+tx('Ignored chats')+': '+state.chats.filter(c=>c.ignored).length;
   if(!discoveryInitialized){$('discovery').open=discoveredCount>0;discoveryInitialized=true;}
   $('discovered').innerHTML = state.chats.length ? state.chats.map(c => '<article class="item"><div><div class="item-title">'+esc(c.title)+' '+(c.ignored?pill('Ignored',false):'')+'</div><div class="item-sub">'+esc(c.chat_type)+' · '+esc(c.chat_id)+'</div></div><div class="actions">'+(!c.ignored && c.present && c.bot_enabled ? '<button data-action="approve" data-bot="'+esc(c.bot_id)+'" data-chat="'+esc(c.chat_id)+'">Approve</button>':'')+'<button data-action="ignore" data-bot="'+esc(c.bot_id)+'" data-chat="'+esc(c.chat_id)+'">'+(c.ignored?'Restore':'Ignore')+'</button></div></article>').join('') : empty('No discovered chats yet');
@@ -233,7 +233,7 @@ async function load() {
 }
 async function perform(fn, label) {
   try { if(await fn()===false)return false; note(tx(label)); await load(); return true; }
-  catch(error) { note(error.message, true); return false; }
+  catch(error) { if($('alias-settings').open)$('settings-error').textContent=error.message;else note(error.message, true); return false; }
 }
 document.querySelector('.tabs').addEventListener('click', e=>{
   const b=e.target.closest('button[data-tab]'); if(!b)return;
@@ -264,9 +264,10 @@ $('settings-close').addEventListener('click',()=>$('alias-settings').close());
 document.body.addEventListener('click', e=>{
   const b=e.target.closest('[data-action]'); if(!b)return;
   const action=b.dataset.action, id=b.dataset.id;
+  if($('alias-settings').open)$('settings-error').textContent='';
   if(action==='settings'){
     const r=state.aliases.find(x=>x.alias===id);if(!r)return;
-    settingsAlias=id;renderSettings(r);$('alias-settings').showModal();return;
+    settingsAlias=id;$('settings-error').textContent='';renderSettings(r);$('alias-settings').showModal();return;
   }
   if(action==='test'){
     if(!state.aliases.some(r=>r.alias===id&&isActive(r)))return;
