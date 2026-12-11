@@ -12,3 +12,24 @@ jobs:
           submodules: true
       - name: Validate isolated container
         run: bash scripts/test.sh
+  ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Telegram UI browser smoke
+        run: |
+          npm install --no-save --package-lock=false --no-audit --no-fund playwright@1.58.2
+          npx playwright install --with-deps chromium webkit
+          node tests/ui-polish-smoke.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: telegram-ui-screenshots
+          path: ui-screenshots/
+          if-no-files-found: ignore

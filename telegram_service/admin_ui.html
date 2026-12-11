@@ -13,7 +13,7 @@
 small,.muted{color:var(--muted)} p.muted{margin-top:3px} button,input,select,textarea{font:inherit} button{cursor:pointer;border-radius:8px;border:1px solid var(--sb-control-border);background:var(--card);color:var(--ink);padding:5px 12px;min-height:32px;font-weight:600} button:hover:not(:disabled){border-color:var(--blue);background:var(--soft)} button:disabled{opacity:.5;cursor:wait} button.primary{background:var(--blue);border-color:var(--blue);color:var(--sb-on-accent)} button.primary:hover:not(:disabled){background:var(--blue)} button.danger{color:var(--red)}
 input,select,textarea{width:100%;padding:6px 10px;min-height:32px;border:1px solid var(--sb-control-border);border-radius:8px;background:var(--card);color:var(--ink)} textarea{min-height:90px;resize:vertical} label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px;font-weight:600}
 header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px} .header-actions{display:flex;gap:8px;align-items:center} .status{font-size:12px;border:1px solid var(--line);border-radius:20px;padding:5px 10px}
-.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}.metric{border:1px solid var(--line);background:var(--card);padding:15px;border-radius:var(--radius)}.metric strong{font-size:25px;display:block;line-height:1.4}.metric span{font-size:12px;color:var(--muted)}
+
 .tabs{display:flex;gap:6px;margin-bottom:14px;border-bottom:1px solid var(--line);overflow:auto}.tabs button{border:0;border-radius:8px 8px 0 0;background:transparent;padding:11px 14px;color:var(--muted)}.tabs button[aria-selected=true]{color:var(--blue);border-bottom:2px solid var(--blue)}
 .panel{display:none}.panel.active{display:block}.layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(270px,1fr);gap:16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}.card-head{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px}.card-body{padding:16px}
@@ -21,43 +21,77 @@ header{display:flex;justify-content:space-between;align-items:flex-start;gap:16p
 .form-grid{display:grid;gap:12px}.form-grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}.form-grid .wide{grid-column:1/-1}
 summary{cursor:pointer;font-weight:650;color:var(--blue)} details{padding-top:10px}details .form-grid{padding-top:12px} .notice{display:none;padding:10px 13px;border:1px solid var(--line);border-radius:9px;margin-bottom:14px;background:var(--soft)}.notice.show{display:block}
 dialog{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:12px;max-width:520px;width:min(95vw,520px);padding:16px;max-height:92vh;overflow:auto}dialog::backdrop{background:#0008}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
-@media(max-width:850px){.metrics{grid-template-columns:repeat(2,1fr)}.layout{grid-template-columns:1fr}}@media(max-width:520px){main{padding:12px}button,input,select{min-height:44px}header{flex-wrap:wrap}header{align-items:center}h1{font-size:24px}.item{align-items:flex-start;flex-direction:column}.actions{justify-content:flex-start}.form-grid.two{grid-template-columns:1fr}}
+@media(max-width:850px){.layout{grid-template-columns:1fr}}@media(max-width:520px){main{padding:12px}button,input,select{min-height:44px}header{flex-wrap:wrap}header{align-items:center}h1{font-size:24px}.item{align-items:flex-start;flex-direction:column}.actions{justify-content:flex-start}.form-grid.two{grid-template-columns:1fr}}
 :focus-visible{outline:2px solid var(--sb-accent);outline-offset:2px}.layout>*{min-width:0}.tabs button{flex-shrink:0}.card-head{flex-wrap:wrap}
+
+/* Manager-aligned compact layout; one table owns all alias column widths. */
+main{max-width:1488px;padding:10px 24px 24px;min-width:0}
+header{align-items:center;justify-content:flex-start;gap:16px;margin-bottom:12px;flex-wrap:wrap}
+h1{letter-spacing:normal;line-height:1.35} h2{font-size:16px;letter-spacing:normal}
+.header-actions{margin-left:auto}.status{border:0;padding:0;color:var(--muted)}
+.tabs{gap:0;margin:0;border:0;min-width:0}
+.tabs button{border-bottom:2px solid transparent;border-radius:0;padding:7px 12px;min-height:36px;font-weight:500;white-space:nowrap}
+.tabs button[aria-selected=true]{font-weight:650}
+.card-head{padding:9px 12px}.card-body{padding:12px}
+.item{padding:8px 12px;min-height:46px}.item-title{font-size:13px;font-weight:700}
+.item:hover{background:var(--soft)}.empty{padding:16px 12px}
+.alias-scroll{overflow:auto;max-width:100%}
+.alias-table{width:100%;border-collapse:collapse;min-width:720px;font-size:13px;table-layout:fixed}
+.alias-table th,.alias-table td{padding:6px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle;overflow-wrap:anywhere}
+.alias-table thead th{background:var(--soft);color:var(--muted);font-weight:600;font-size:12px}
+.alias-table .section-row th{background:var(--soft);font-size:12px;color:var(--muted);font-weight:650;padding:5px 12px}
+.alias-table .item{display:table-row;height:46px}
+.alias-table .item:last-child td{border-bottom:0}
+.alias-table .number{text-align:right;font-variant-numeric:tabular-nums}
+.alias-table .actions-cell{text-align:right}
+.alias-table .actions{flex-wrap:nowrap;align-items:center}
+.text-action,.icon-action{border:0;background:transparent;padding:4px 6px;min-height:28px;font-size:13px}
+.icon-action{display:inline-flex;align-items:center;justify-content:center;min-width:32px;color:var(--muted)}
+.icon-action svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.status-action{font-size:12px;text-align:left;white-space:normal}
+.good{color:var(--ok)}.warn{color:var(--sb-warning)}.bad{color:var(--red)}
+.discovered-card{margin-top:12px;padding:0}
+.discovered-card>summary{padding:9px 12px;color:var(--ink);font-size:13px}
+.discovered-card[open]>summary{border-bottom:1px solid var(--line)}
+#discovered-summary{font-weight:400;color:var(--muted);margin-left:8px}
+.settings-fields{display:grid;grid-template-columns: minmax(0,1fr) minmax(0,2fr);gap:8px 12px;margin:12px 0;font-size:13px}
+.settings-fields dt{color:var(--muted)}.settings-fields dd{margin:0;overflow-wrap:anywhere}
+.settings-note{font-size:12px;color:var(--muted);margin:8px 0}
+#alias-settings .actions{justify-content:flex-start}
+.notice{margin-bottom:8px}
+@media(max-width:600px){
+ main{padding:12px}header{gap:6px 10px}.tabs{order:3;flex:1 1 100%;overflow-x:auto}.header-actions{margin-left:auto}
+ .tabs button{min-height:40px}.icon-action,.text-action{min-height:40px}.icon-action{min-width:40px}
+ .alias-table th,.alias-table td{padding:7px 9px}.alias-table{min-width:740px}
+ .header-actions .status{font-size:11px}.settings-fields{gap:6px 8px}
+}
 </style>
 </head>
 <body>
 <main>
 <header>
-  <div><h1 data-i18n>Telegram</h1><p class="muted" data-i18n>Bots, chat aliases and send history</p></div>
-  <div class="header-actions"><span id="connection" class="status">Connecting…</span><button id="refresh" data-i18n>Refresh</button></div>
-</header>
-<div id="notice" class="notice" role="status"></div>
-<div class="metrics" id="metrics"><div class="metric"><strong>—</strong><span data-i18n>Bots</span></div><div class="metric"><strong>—</strong><span data-i18n>Chat aliases</span></div><div class="metric"><strong>—</strong><span data-i18n>Discovered chats</span></div><div class="metric"><strong>—</strong><span data-i18n>Recent sends</span></div></div>
+  <h1 data-i18n>Telegram</h1>
 <nav class="tabs" aria-label="Telegram sections">
 <button data-tab="aliases" aria-selected="true" data-i18n>Chat aliases</button><button data-tab="bots" aria-selected="false" data-i18n>Bots</button><button data-tab="activity" aria-selected="false" data-i18n>Activity</button>
 </nav>
-<section id="panel-aliases" class="panel active"><div class="layout">
-  <div class="card"><div class="card-head"><div><h2 data-i18n>Configured chat aliases</h2><small data-i18n>Send and receive through configured chat aliases</small></div></div><div id="aliases"></div></div>
-  <div>
-    <div class="card"><div class="card-head"><h2 data-i18n>Discovered chats</h2></div><div id="discovered"></div></div>
-    <div class="card" style="margin-top:14px"><div class="card-head"><h2 data-i18n>Add a chat alias</h2></div><div class="card-body">
-      <form id="alias-form" class="form-grid"><div class="form-grid two">
+  <div class="header-actions"><span id="connection" class="status" role="status">Connecting…</span><button id="refresh" data-i18n>Refresh</button></div>
+</header>
+<div id="notice" class="notice" role="status"></div>
+<section id="panel-aliases" class="panel active">
+  <div class="card"><div class="card-head"><div><h2 data-i18n>Configured chat aliases</h2><small id="alias-count"></small></div><button id="add-alias" class="primary" data-i18n>Add chat alias</button></div><div id="aliases" class="alias-scroll"></div></div>
+  <details id="discovery" class="card discovered-card"><summary><span data-i18n>Discovered chats</span><span id="discovered-summary"></span></summary><div id="discovered"></div></details>
+</section>
+<dialog id="alias-dialog"><h2 data-i18n>Add a chat alias</h2><div class="card-body"><form id="alias-form" class="form-grid"><div class="form-grid two">
       <div><label for="alias-name" data-i18n>Alias</label><input id="alias-name" name="alias" pattern="[a-z0-9_-]+" placeholder="news" required></div>
       <div><label for="alias-label" data-i18n>Label</label><input id="alias-label" name="label" placeholder="News" required></div>
       <div><label for="alias-bot" data-i18n>Bot</label><select id="alias-bot" name="bot_id" required></select></div>
       <div><label for="alias-chat" data-i18n>Chat ID</label><input id="alias-chat" name="chat_id" placeholder="-100…" required></div>
-      </div><button class="primary" type="submit" data-i18n>Add chat alias</button></form>
-    </div></div>
-  </div>
-</div></section>
-<section id="panel-bots" class="panel"><div class="layout">
-  <div class="card"><div class="card-head"><h2 data-i18n>Configured bots</h2></div><div id="bots"></div></div>
-  <div class="card"><div class="card-head"><h2 data-i18n>Add bot</h2></div><div class="card-body">
-    <form id="bot-form" class="form-grid"><div><label for="bot-label" data-i18n>Label</label><input id="bot-label" name="label" required placeholder="Main bot" data-i18n-placeholder="Main bot"></div>
+      </div><div class="dialog-actions"><button type="button" id="alias-cancel" data-i18n>Cancel</button><button class="primary" type="submit" data-i18n>Add chat alias</button></div></form></div><p id="alias-error" class="bad" role="alert"></p></dialog>
+<dialog id="alias-settings"><h2 id="settings-title"></h2><div id="settings-body"></div><div class="dialog-actions"><button type="button" id="settings-close" data-i18n>Close</button></div></dialog>
+<section id="panel-bots" class="panel"><div class="card"><div class="card-head"><h2 data-i18n>Configured bots</h2><button id="add-bot" class="primary" data-i18n>Add bot</button></div><div id="bots"></div></div></section>
+<dialog id="bot-dialog"><h2 data-i18n>Add bot</h2><div class="card-body"><form id="bot-form" class="form-grid"><div><label for="bot-label" data-i18n>Label</label><input id="bot-label" name="label" required placeholder="Main bot" data-i18n-placeholder="Main bot"></div>
     <div><label for="bot-token" data-i18n>Bot token</label><input id="bot-token" name="token" type="password" autocomplete="off" required placeholder="From BotFather" data-i18n-placeholder="From BotFather"></div>
-    <p class="muted" data-i18n>The token is stored by Telegram; never displayed again.</p><button class="primary" data-i18n>Add bot</button></form>
-  </div></div>
-</div></section>
+    <p class="muted" data-i18n>The token is stored encrypted by the add-on; never displayed again.</p><div class="dialog-actions"><button type="button" id="bot-cancel" data-i18n>Cancel</button><button class="primary" data-i18n>Add bot</button></div></form></div><p id="bot-error" class="bad" role="alert"></p></dialog>
 <section id="panel-activity" class="panel"><div class="card"><div class="card-head"><h2 data-i18n>Recent sends</h2></div><div id="activity"></div></div></section>
 <dialog id="send-dialog"><form id="send-form" class="form-grid">
   <h2 data-i18n>Send a test message</h2><p class="muted"><span data-i18n>Chat alias:</span> <strong id="send-target"></strong></p>
@@ -82,6 +116,8 @@ document.documentElement.lang = locale === 'uk' ? 'uk' : locale === 'es-ES' ? 'e
 const catalogs = {"uk":{"Telegram":"Telegram","Bots, chat aliases and send history":"Боти, псевдоніми чатів та історія надсилання","Refresh":"Оновити","Bots":"Боти","Chat aliases":"Псевдоніми чатів","Discovered chats":"Виявлені чати","Recent sends":"Останні надсилання","Activity":"Активність","Configured chat aliases":"Налаштовані псевдоніми чатів","Send and receive through configured chat aliases":"Надсилайте та отримуйте повідомлення через налаштовані псевдоніми чатів","Add a chat alias":"Додати псевдонім чату","Alias":"Ідентифікатор","Label":"Назва","Bot":"Бот","Chat ID":"ID чату","Add chat alias":"Додати псевдонім чату","Configured bots":"Налаштовані боти","Add bot":"Додати бота","Bot token":"Токен бота","The token is stored by Telegram; never displayed again.":"Токен зберігається в Telegram і більше не відображатиметься.","Send a test message":"Надіслати тестове повідомлення","Chat alias:":"Псевдонім чату:","Message":"Повідомлення","Cancel":"Скасувати","Send message":"Надіслати повідомлення","Main bot":"Основний бот","From BotFather":"Від BotFather","Connecting…":"Підключення…","Connected":"Підключено","Unavailable":"Недоступно","Active chat aliases":"Активні псевдоніми чатів","No chat aliases configured":"Псевдонімів чатів ще немає","Enabled":"Увімкнено","Disabled":"Вимкнено","On":"Увімкнено","Off":"Вимкнено","Enable":"Увімкнути","Disable":"Вимкнути","Test":"Тест","Remove":"Видалити","No discovered chats yet":"Виявлених чатів поки немає","Ignored":"Ігнорується","Approve":"Схвалити","Restore":"Відновити","Ignore":"Ігнорувати","No bots configured":"Ботів ще немає","Select bot":"Вибрати бота","No sends recorded yet":"Надсилань поки немає","chat":"чат","Could not load Telegram: ":"Не вдалося завантажити Telegram: ","Test message sent":"Тестове повідомлення надіслано","Bot added":"Бота додано","Chat alias added":"Псевдонім чату додано","Bot updated":"Бота оновлено","Chat alias updated":"Псевдонім чату оновлено","Chat updated":"Чат оновлено","Chat approved":"Чат схвалено","Chat alias removed":"Псевдонім чату видалено","Send this message to":"Надіслати повідомлення до","Chat alias (lowercase)":"Псевдонім чату (малими літерами)","Chat label":"Назва чату","Remove chat alias":"Видалити псевдонім чату","Existing Telegram messages will not be deleted.":"Наявні повідомлення Telegram не буде видалено.","This affects":"Це стосується","sends and":"надсилань і","summaries. Continue?":"зведень. Продовжити?"},"es-ES":{"Telegram":"Telegram","Bots, chat aliases and send history":"Bots, alias de chats e historial de envíos","Refresh":"Actualizar","Bots":"Bots","Chat aliases":"Alias de chats","Discovered chats":"Chats detectados","Recent sends":"Envíos recientes","Activity":"Actividad","Configured chat aliases":"Alias de chats configurados","Send and receive through configured chat aliases":"Envía y recibe mensajes mediante los alias configurados","Add a chat alias":"Añadir alias de chat","Alias":"Identificador","Label":"Nombre","Bot":"Bot","Chat ID":"ID del chat","Add chat alias":"Añadir alias de chat","Configured bots":"Bots configurados","Add bot":"Añadir bot","Bot token":"Token del bot","The token is stored by Telegram; never displayed again.":"El token se guarda en Telegram y no volverá a mostrarse.","Send a test message":"Enviar mensaje de prueba","Chat alias:":"Alias del chat:","Message":"Mensaje","Cancel":"Cancelar","Send message":"Enviar mensaje","Main bot":"Bot principal","From BotFather":"De BotFather","Connecting…":"Conectando…","Connected":"Conectado","Unavailable":"No disponible","Active chat aliases":"Alias de chats activos","No chat aliases configured":"Todavía no hay alias de chats configurados","Enabled":"Activado","Disabled":"Desactivado","On":"Activado","Off":"Desactivado","Enable":"Activar","Disable":"Desactivar","Test":"Probar","Remove":"Eliminar","No discovered chats yet":"Todavía no hay chats detectados","Ignored":"Ignorado","Approve":"Aprobar","Restore":"Restaurar","Ignore":"Ignorar","No bots configured":"Todavía no hay bots configurados","Select bot":"Seleccionar bot","No sends recorded yet":"Todavía no hay envíos registrados","chat":"chat","Could not load Telegram: ":"No se pudo cargar Telegram: ","Test message sent":"Mensaje de prueba enviado","Bot added":"Bot añadido","Chat alias added":"Alias añadido","Bot updated":"Bot actualizado","Chat alias updated":"Alias actualizado","Chat updated":"Chat actualizado","Chat approved":"Chat aprobado","Chat alias removed":"Alias eliminado","Send this message to":"¿Enviar este mensaje a","Chat alias (lowercase)":"Alias del chat (minúsculas)","Chat label":"Nombre del chat","Remove chat alias":"Eliminar alias del chat","Existing Telegram messages will not be deleted.":"Los mensajes existentes en Telegram no se eliminarán.","This affects":"Esto afecta a","sends and":"envíos y","summaries. Continue?":"resúmenes. ¿Continuar?"}};
 Object.assign(catalogs.uk, {"Inbox":"Вхідні","Enable inbox":"Увімкнути вхідні","Disable inbox":"Вимкнути вхідні","Inbox updated":"Inbox оновлено","Pending inbox items":"Необроблені записи Inbox","All pending inbox items will be discarded, including new arrivals. Continue?":"Усі необроблені записи Inbox, включно з новими, буде видалено. Продовжити?"});
 Object.assign(catalogs["es-ES"], {"Inbox":"Entrada","Enable inbox":"Activar entrada","Disable inbox":"Desactivar entrada","Inbox updated":"Entrada actualizada","Pending inbox items":"Elementos pendientes de la bandeja","All pending inbox items will be discarded, including new arrivals. Continue?":"Se eliminarán todos los elementos pendientes de la bandeja, incluidos los nuevos. ¿Continuar?"});
+Object.assign(catalogs.uk, {"Private chats":"Приватні чати","Groups":"Групи","Channels":"Канали","Other chats":"Інші чати","Chat alias":"Псевдонім чату","Status":"Стан","Pending":"Очікують обробки","Actions":"Дії","Text & choices":"Текст і відповіді","Choices only":"Лише відповіді","Suspended":"Призупинено","Bot disabled":"Бот вимкнений","Bot unavailable":"Бот недоступний","Not supported":"Не підтримується","Settings":"Налаштування","Close":"Закрити","Enabled aliases":"Увімкнені псевдоніми","New chats":"Нові чати","Ignored chats":"Ігноровані чати","Chat type":"Тип чату","Inbox off deletes pending items and associated webhooks. Disabling the alias preserves the inbox.":"Вимкнення Inbox видаляє необроблені записи й пов’язані webhooks. Вимкнення псевдоніма зберігає Inbox.","Enable choice answers from any member of this group? Ordinary group messages will not be captured.":"Дозволити відповіді на кнопки від будь-якого учасника групи? Звичайні повідомлення групи не збиратимуться.","Manager connected":"Manager підключено","The token is stored encrypted by the add-on; never displayed again.":"Токен зберігається адоном у зашифрованому вигляді й більше не відображається.","Accepted":"Прийнято","Failed":"Помилка","Partial":"Частково","Unknown":"Невідомо","Sending":"Надсилання","Operation":"Операція","Send details":"Деталі надсилання","Send ID":"ID надсилання"});
+Object.assign(catalogs["es-ES"], {"Private chats":"Chats privados","Groups":"Grupos","Channels":"Canales","Other chats":"Otros chats","Chat alias":"Alias de chat","Status":"Estado","Pending":"Pendientes","Actions":"Acciones","Text & choices":"Texto y respuestas","Choices only":"Solo respuestas","Suspended":"Suspendido","Bot disabled":"Bot desactivado","Bot unavailable":"Bot no disponible","Not supported":"No compatible","Settings":"Ajustes","Close":"Cerrar","Enabled aliases":"Alias activados","New chats":"Chats nuevos","Ignored chats":"Chats ignorados","Chat type":"Tipo de chat","Inbox off deletes pending items and associated webhooks. Disabling the alias preserves the inbox.":"Desactivar la entrada elimina los elementos pendientes y webhooks asociados. Desactivar el alias conserva la entrada.","Enable choice answers from any member of this group? Ordinary group messages will not be captured.":"¿Permitir respuestas a botones de cualquier miembro del grupo? No se capturarán mensajes normales del grupo.","Manager connected":"Manager conectado","The token is stored encrypted by the add-on; never displayed again.":"El complemento guarda el token cifrado y no volverá a mostrarlo.","Accepted":"Aceptado","Failed":"Fallido","Partial":"Parcial","Unknown":"Desconocido","Sending":"Enviando","Operation":"Operación","Send details":"Detalles del envío","Send ID":"ID del envío"});
 const tx = english => (catalogs[locale] && catalogs[locale][english]) || english;
 for (const element of document.querySelectorAll('[data-i18n]')) {
   element.textContent = tx(element.textContent.trim());
@@ -124,18 +160,64 @@ async function api(path, payload=null, method='GET') {
 }
 function empty(text) { return '<p class="empty">' + esc(tx(text)) + '</p>'; }
 function pill(label, good=true) { return '<span class="pill ' + (good?'ok':'off') + '">' + esc(tx(label)) + '</span>'; }
+const supportsInbox = r => ['private','group','supergroup'].includes(r.chat_type);
+const botFor = r => state.bots.find(b=>b.id===r.bot_id);
+const botLabel = r => botFor(r)?.label || r.bot_id || '—';
+const isActive = r => r.enabled && r.bot_enabled === true;
+function aliasStatus(r){
+  if(!r.enabled)return ['Disabled','muted'];
+  if(r.bot_enabled===false)return ['Bot disabled','warn'];
+  if(r.bot_enabled!==true)return ['Bot unavailable','warn'];
+  return ['Enabled','good'];
+}
+function inboxLabel(r){
+  if(!supportsInbox(r))return 'Not supported';
+  if(!r.inbox_enabled)return 'Off';
+  return r.chat_type==='private'?'Text & choices':'Choices only';
+}
+const icons={
+  send:'<path d="M22 2 7 12l5 2 2 5 8-17ZM7 12l-5 2 5 2 2 5 3-7"/>',
+  settings:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/><circle cx="12" cy="12" r="8"/>'
+};
+function iconButton(action,r,label,icon,disabled=false){
+  return '<button type="button" class="icon-action" data-action="'+action+'" data-id="'+esc(r.alias)+'" title="'+esc(tx(label))+'" aria-label="'+esc(tx(label))+'" '+(disabled?'disabled':'')+'><svg viewBox="0 0 24 24" aria-hidden="true">'+icons[icon]+'</svg></button>';
+}
+function aliasRow(r){
+  const [status,cls]=aliasStatus(r);
+  const pending=r.inbox_enabled?(r.inbox_pending??'—'):'—';
+  return '<tr class="item" data-alias="'+esc(r.alias)+'"><td><div class="item-title">'+esc(r.label)+'</div><div class="item-sub">'+esc(r.alias)+'</div></td><td>'+esc(botLabel(r))+'</td><td><button class="text-action status-action '+cls+'" data-action="toggle-alias" data-id="'+esc(r.alias)+'" title="'+esc(tx(r.enabled?'Disable':'Enable'))+'" aria-label="'+esc(tx(r.enabled?'Disable':'Enable')+' · '+r.alias)+'">'+esc(tx(status))+'</button></td><td><span class="'+(r.inbox_enabled?'':'muted')+'">'+esc(tx(inboxLabel(r)))+'</span>'+(r.inbox_enabled&&!isActive(r)?'<div class="item-sub">'+esc(tx('Suspended'))+'</div>':'')+'</td><td class="number '+(Number(pending)>0?'warn':'muted')+'">'+esc(pending)+'</td><td class="actions-cell"><div class="actions">'+iconButton('test',r,'Test','send',!isActive(r))+iconButton('settings',r,'Settings','settings')+'</div></td></tr>';
+}
+function renderAliases(){
+  const groups=[['Private chats',['private']],['Groups',['group','supergroup']],['Channels',['channel']],['Other chats',null]];
+  const rows=groups.map(([label,types])=>{
+    const members=state.aliases.filter(r=>types?types.includes(r.chat_type):!['private','group','supergroup','channel'].includes(r.chat_type)).sort((a,b)=>a.label.localeCompare(b.label,locale)||a.alias.localeCompare(b.alias));
+    return members.length?'<tbody><tr class="section-row"><th scope="rowgroup" colspan="6">'+esc(tx(label))+' · '+members.length+'</th></tr>'+members.map(aliasRow).join('')+'</tbody>':'';
+  }).join('');
+  $('aliases').innerHTML=rows?'<table class="alias-table"><colgroup><col style="width:28%"><col style="width:18%"><col style="width:17%"><col style="width:19%"><col style="width:8%"><col style="width:10%"></colgroup><thead><tr>'+['Chat alias','Bot','Status','Inbox','Pending','Actions'].map((l,i)=>'<th scope="col" class="'+(i===4?'number':i===5?'actions-cell':'')+'">'+esc(tx(l))+'</th>').join('')+'</tr></thead>'+rows+'</table>':empty('No chat aliases configured');
+  $('alias-count').textContent=tx('Enabled aliases')+': '+state.aliases.filter(isActive).length+' / '+state.aliases.length;
+}
+let settingsAlias=null,discoveryInitialized=false;
+function renderSettings(r){
+  $('settings-title').textContent=tx('Settings')+' · '+r.label;
+  const [status]=aliasStatus(r);
+  const fields=[['Alias',r.alias],['Bot',botLabel(r)],['Chat ID',r.chat_id],['Chat type',r.chat_type],['Status',tx(status)],['Inbox',tx(inboxLabel(r))],['Pending',r.inbox_enabled?(r.inbox_pending??'—'):'—']];
+  $('settings-body').innerHTML='<dl class="settings-fields">'+fields.map(([l,v])=>'<dt>'+esc(tx(l))+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl><div class="actions">'+(supportsInbox(r)?'<button data-action="toggle-inbox" data-id="'+esc(r.alias)+'" '+(!r.inbox_enabled&&!isActive(r)?'disabled':'')+'>'+esc(tx(r.inbox_enabled?'Disable inbox':'Enable inbox'))+'</button>':'')+'<button data-action="toggle-alias" data-id="'+esc(r.alias)+'">'+esc(tx(r.enabled?'Disable':'Enable'))+'</button><button class="danger" data-action="delete-alias" data-id="'+esc(r.alias)+'">'+esc(tx('Remove'))+'</button></div>'+(supportsInbox(r)?'<p class="settings-note">'+esc(tx('Inbox off deletes pending items and associated webhooks. Disabling the alias preserves the inbox.'))+'</p>':'');
+}
 function render() {
-  $('connection').textContent = tx('Connected');
-  $('metrics').innerHTML = [
-    [state.bots.length,'Bots'],[state.aliases.filter(r=>r.enabled).length,'Active chat aliases'],
-    [state.chats.filter(c=>!c.ignored).length,'Discovered chats'],[state.sends.length,'Recent sends']
-  ].map(([n,label])=>'<div class="metric"><strong>'+esc(n)+'</strong><span>'+esc(tx(label))+'</span></div>').join('');
-  $('aliases').innerHTML = state.aliases.length ? state.aliases.map(r => '<article class="item"><div><div class="item-title">'+esc(r.label)+' <span class="pill">'+esc(r.alias)+'</span></div><div class="item-sub">'+esc(r.chat_type)+' · '+tx('chat')+' '+esc(r.chat_id)+' · '+(tx(r.enabled?'Enabled':'Disabled'))+(['private','group','supergroup'].includes(r.chat_type)?' · '+esc(tx('Inbox'))+' '+esc(tx(r.inbox_enabled?'On':'Off'))+' · '+esc(tx('Pending inbox items'))+': '+esc(r.inbox_pending):'')+'</div></div><div class="actions">'+pill(r.enabled?'On':'Off',r.enabled)+(['private','group','supergroup'].includes(r.chat_type)?'<button data-action="toggle-inbox" data-id="'+esc(r.alias)+'" '+(!r.inbox_enabled&&(!r.enabled||!r.bot_enabled)?'disabled':'')+'>'+(r.inbox_enabled?'Disable inbox':'Enable inbox')+'</button>':'')+'<button data-action="toggle-alias" data-id="'+esc(r.alias)+'">'+(r.enabled?'Disable':'Enable')+'</button><button data-action="test" data-id="'+esc(r.alias)+'">Test</button><button class="danger" data-action="delete-alias" data-id="'+esc(r.alias)+'">Remove</button></div></article>').join('') : empty('No chat aliases configured');
+  $('connection').textContent = tx('Manager connected');
+  renderAliases();
+  const discoveredCount=state.chats.filter(c=>!c.ignored&&c.present).length;
+  $('discovered-summary').textContent=tx('New chats')+': '+discoveredCount+' · '+tx('Ignored chats')+': '+state.chats.filter(c=>c.ignored).length;
+  if(!discoveryInitialized){$('discovery').open=discoveredCount>0;discoveryInitialized=true;}
   $('discovered').innerHTML = state.chats.length ? state.chats.map(c => '<article class="item"><div><div class="item-title">'+esc(c.title)+' '+(c.ignored?pill('Ignored',false):'')+'</div><div class="item-sub">'+esc(c.chat_type)+' · '+esc(c.chat_id)+'</div></div><div class="actions">'+(!c.ignored && c.present && c.bot_enabled ? '<button data-action="approve" data-bot="'+esc(c.bot_id)+'" data-chat="'+esc(c.chat_id)+'">Approve</button>':'')+'<button data-action="ignore" data-bot="'+esc(c.bot_id)+'" data-chat="'+esc(c.chat_id)+'">'+(c.ignored?'Restore':'Ignore')+'</button></div></article>').join('') : empty('No discovered chats yet');
   $('bots').innerHTML = state.bots.length ? state.bots.map(b => '<article class="item"><div><div class="item-title">'+esc(b.label)+' <span class="muted">@'+esc(b.username)+'</span></div><div class="item-sub">Bot '+esc(b.id)+'</div></div><div class="actions">'+pill(b.enabled?'Enabled':'Disabled',b.enabled)+'<button data-action="toggle-bot" data-id="'+esc(b.id)+'">'+(b.enabled?'Disable':'Enable')+'</button></div></article>').join('') : empty('No bots configured');
-  $('alias-bot').innerHTML = '<option value="">'+tx('Select bot')+'</option>' + state.bots.filter(b=>b.enabled).map(b=>'<option value="'+esc(b.id)+'">'+esc(b.label)+'</option>').join('');
+  const selectedBot=$('alias-bot').value;
+  $('alias-bot').innerHTML = '<option value="">'+esc(tx('Select bot'))+'</option>' + state.bots.filter(b=>b.enabled).map(b=>'<option value="'+esc(b.id)+'">'+esc(b.label)+'</option>').join('');
+  if(state.bots.some(b=>b.id===selectedBot&&b.enabled))$('alias-bot').value=selectedBot;
   localizeButtons();
-  $('activity').innerHTML = state.sends.length ? state.sends.map(d=>'<article class="item"><div><div class="item-title">'+esc(d.chat_alias)+' · '+esc(d.operation)+'</div><div class="item-sub">'+esc(d.send_id)+'</div></div>'+pill(d.status,d.status==='accepted')+'</article>').join('') : empty('No sends recorded yet');
+  const statuses={accepted:['Accepted','good'],failed:['Failed','bad'],partial:['Partial','warn'],unknown:['Unknown','warn'],pending:['Sending','muted']};
+  $('activity').innerHTML = state.sends.length ? state.sends.map(d=>{const [label,cls]=statuses[d.status]||[d.status||'Unknown','muted'];return '<article class="item"><div><div class="item-title">'+esc(d.chat_alias)+' · '+esc(d.operation)+'</div><details><summary>'+esc(tx('Send details'))+'</summary><div class="item-sub">'+esc(tx('Send ID'))+': '+esc(d.send_id)+(d.description?' · '+esc(d.description):'')+'</div></details></div><span class="'+cls+'">'+esc(tx(label))+'</span></article>';}).join('') : empty('No sends recorded yet');
+  if($('alias-settings').open){const r=state.aliases.find(x=>x.alias===settingsAlias);if(r)renderSettings(r);else $('alias-settings').close();}
 }
 async function load() {
   try {
@@ -150,8 +232,8 @@ async function load() {
   }
 }
 async function perform(fn, label) {
-  try { await fn(); note(tx(label)); await load(); }
-  catch(error) { note(error.message, true); }
+  try { if(await fn()===false)return false; note(tx(label)); await load(); return true; }
+  catch(error) { note(error.message, true); return false; }
 }
 document.querySelector('.tabs').addEventListener('click', e=>{
   const b=e.target.closest('button[data-tab]'); if(!b)return;
@@ -166,18 +248,28 @@ $('send-form').addEventListener('submit',e=>{
   perform(()=>api('test-send',{...f,confirm:true},'POST'),'Test message sent');
   $('send-dialog').close();e.target.reset();
 });
-$('bot-form').addEventListener('submit',e=>{
-  e.preventDefault(); const f=Object.fromEntries(new FormData(e.target));
-  perform(()=>api('bots',f,'POST'),'Bot added');e.target.reset();
-});
-$('alias-form').addEventListener('submit',e=>{
-  e.preventDefault(); const f=Object.fromEntries(new FormData(e.target));
-  perform(()=>api('chat_aliases',f,'POST'),'Chat alias added');e.target.reset();
-});
+for(const kind of ['alias','bot']){
+  $('add-'+kind).addEventListener('click',()=>{$(kind+'-error').textContent='';$(kind+'-dialog').showModal();});
+  $(kind+'-cancel').addEventListener('click',()=>$(kind+'-dialog').close());
+  $(kind+'-form').addEventListener('submit',async e=>{
+    e.preventDefault();const form=e.currentTarget, f=Object.fromEntries(new FormData(form)),submit=form.querySelector('button.primary');
+    submit.disabled=true;$(kind+'-error').textContent='';
+    try{
+      await api(kind==='bot'?'bots':'chat_aliases',f,'POST');
+      $(kind+'-dialog').close();form.reset();note(tx(kind==='bot'?'Bot added':'Chat alias added'));await load();
+    }catch(error){$(kind+'-error').textContent=error.message;}finally{submit.disabled=false;}
+  });
+}
+$('settings-close').addEventListener('click',()=>$('alias-settings').close());
 document.body.addEventListener('click', e=>{
   const b=e.target.closest('[data-action]'); if(!b)return;
   const action=b.dataset.action, id=b.dataset.id;
+  if(action==='settings'){
+    const r=state.aliases.find(x=>x.alias===id);if(!r)return;
+    settingsAlias=id;renderSettings(r);$('alias-settings').showModal();return;
+  }
   if(action==='test'){
+    if(!state.aliases.some(r=>r.alias===id&&isActive(r)))return;
     $('send-chat-alias').value=id; $('send-target').textContent=id;
     $('send-dialog').showModal(); return;
   }
@@ -192,8 +284,8 @@ document.body.addEventListener('click', e=>{
       const impact=await api('chat_aliases/'+encodeURIComponent(id)+'/impact');
       if(impact.binding_id!==aliasRecord.binding_id || impact.inbox_enabled!==aliasRecord.inbox_enabled)
         throw Error('Chat alias changed; refresh and try again');
-      if(aliasRecord.inbox_enabled && !confirm(tx('Pending inbox items')+': '+impact.inbox_pending+'. '+tx('All pending inbox items will be discarded, including new arrivals. Continue?')))return;
-      if(!aliasRecord.inbox_enabled && aliasRecord.chat_type!=='private' && !confirm('Enable choice answers from any member of this group? Ordinary group messages will not be captured.'))return;
+      if(aliasRecord.inbox_enabled && !confirm(tx('Pending inbox items')+': '+impact.inbox_pending+'. '+tx('All pending inbox items will be discarded, including new arrivals. Continue?')))return false;
+      if(!aliasRecord.inbox_enabled && aliasRecord.chat_type!=='private' && !confirm(tx('Enable choice answers from any member of this group? Ordinary group messages will not be captured.')))return false;
       await api('chat_aliases/'+encodeURIComponent(id)+'/inbox',{expected_binding_id:impact.binding_id,enabled:!aliasRecord.inbox_enabled,confirm:aliasRecord.inbox_enabled},'PUT');
     },'Inbox updated');
   }else if(action==='ignore'){
@@ -212,7 +304,7 @@ document.body.addEventListener('click', e=>{
     if(!confirm(tx('Remove chat alias')+' '+id+'? '+tx('Existing Telegram messages will not be deleted.')))return;
     perform(async()=>{
       const impact=await api('chat_aliases/'+encodeURIComponent(id)+'/impact');
-      if(!confirm(tx('This affects')+' '+impact.send_count+' '+tx('sends and')+' '+impact.summary_count+' '+tx('summaries. Continue?')+' '+tx('Pending inbox items')+': '+impact.inbox_pending+'. '+tx('All pending inbox items will be discarded, including new arrivals. Continue?')))return;
+      if(!confirm(tx('This affects')+' '+impact.send_count+' '+tx('sends and')+' '+impact.summary_count+' '+tx('summaries. Continue?')+' '+tx('Pending inbox items')+': '+impact.inbox_pending+'. '+tx('All pending inbox items will be discarded, including new arrivals. Continue?')))return false;
       await api('chat_aliases/'+encodeURIComponent(id)+'/delete',{expected_binding_id:impact.binding_id,confirm:true},'POST');
     },'Chat alias removed');
   }
